@@ -89,8 +89,10 @@ public sealed class ScServiceManager : IServiceManager
     }
     private string BuildCommandLine(ZapretStrategy strategy)
     {
-        var exe = SafePaths.RequireDirectFile(distribution.Root, Path.Combine(distribution.BinDirectory, "winws.exe"));
-        return Quote(exe) + " " + string.Join(" ", strategy.Arguments.Select(Quote));
+        var exe = distribution.FindEngineExecutable() 
+            ?? throw new InvalidOperationException("Engine executable (winws.exe or winws2.exe) not found in bin directory.");
+        var fullPath = SafePaths.RequireDirectFile(distribution.Root, exe);
+        return Quote(fullPath) + " " + string.Join(" ", strategy.Arguments.Select(Quote));
     }
     public async Task RemoveAsync(CancellationToken cancellationToken = default)
     {
@@ -145,7 +147,7 @@ public sealed class ScServiceManager : IServiceManager
     private void RequireNoConflictingWinws()
     {
         if (system.HasConflictingWinwsProcesses)
-            throw new InvalidOperationException("winws.exe уже запущен. Остановите его перед запуском службы zapret.");
+            throw new InvalidOperationException("Engine already running. Stop it before starting zapret service.");
     }
     private async Task<bool> WaitForStatusAsync(string expected, CancellationToken cancellationToken)
     {
@@ -219,7 +221,10 @@ public sealed class ScServiceManager : IServiceManager
             get
             {
                 var serviceProcessId = QueryServiceState(Name).ProcessId;
-                var processes = Process.GetProcessesByName("winws");
+                // Check both winws and winws2 (zapret 1.x and 2.x engine names)
+                var processes = Process.GetProcessesByName("winws")
+                    .Concat(Process.GetProcessesByName("winws2"))
+                    .ToArray();
                 try { return processes.Any(process => (uint)process.Id != serviceProcessId); }
                 finally { foreach (var process in processes) process.Dispose(); }
             }

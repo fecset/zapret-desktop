@@ -34,6 +34,12 @@ public interface IZapretDistribution
     string BinDirectory { get; }
     string ListsDirectory { get; }
     string? Version { get; }
+    /// <summary>
+    /// Returns the full path to the engine executable (winws2.exe or winws.exe),
+    /// preferring winws2.exe for compatibility with zapret 2.x.
+    /// Returns null if neither is found.
+    /// </summary>
+    string? FindEngineExecutable();
     IReadOnlyList<string> Validate();
 }
 public interface IStrategyProvider

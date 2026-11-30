@@ -843,6 +843,7 @@ public sealed class ManagedUpdateTests : IDisposable
         public string BinDirectory => inner.BinDirectory;
         public string ListsDirectory => inner.ListsDirectory;
         public string? Version => inner.Version;
+        public string? FindEngineExecutable() => inner.FindEngineExecutable();
         public IReadOnlyList<string> Validate() => inner.Validate();
     }
 

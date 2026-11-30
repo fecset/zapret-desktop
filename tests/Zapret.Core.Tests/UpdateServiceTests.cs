@@ -61,6 +61,7 @@ public class UpdateServiceTests
         public string BinDirectory => Path.Combine(Root, "bin");
         public string ListsDirectory => Path.Combine(Root, "lists");
         public string Version => "1.10.3";
+        public string? FindEngineExecutable() => null; // Test mock, engine not available
         public IReadOnlyList<string> Validate() => [];
     }
 

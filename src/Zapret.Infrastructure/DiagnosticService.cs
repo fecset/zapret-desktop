@@ -34,7 +34,15 @@ public sealed class DiagnosticService : IDiagnosticService
     {
         cancellationToken.ThrowIfCancellationRequested();
         var result = new List<DiagnosticItem>();
-        foreach (var relative in new[] { "bin/winws.exe", "bin/WinDivert.dll", "bin/WinDivert64.sys",
+        
+        // Check for engine executable (both winws.exe and winws2.exe for version compatibility)
+        var engineExe = distribution.FindEngineExecutable();
+        result.Add(new("Engine (winws/winws2)", 
+            engineExe is not null, 
+            engineExe is not null ? $"Найден: {Path.GetFileName(engineExe)}" : "Не найден",
+            "Обновите дистрибутив zapret из официального релиза."));
+        
+        foreach (var relative in new[] { "bin/WinDivert.dll", "bin/WinDivert64.sys",
             "lists/list-general.txt", "lists/ipset-all.txt" })
         {
             var present = File.Exists(Path.Combine(distribution.Root, relative));
@@ -46,7 +54,7 @@ public sealed class DiagnosticService : IDiagnosticService
             return Task.FromResult((missing.Count == 0, missing.Count == 0 ? "Обязательные файлы найдены." : "Отсутствуют: " + string.Join(", ", missing)));
         });
         result.Add(new("Права администратора", privilege.IsAdministrator,
-            privilege.IsAdministrator ? "Доступны" : "Недоступны", "Для запуска winws и управления службой запустите приложение от администратора."));
+            privilege.IsAdministrator ? "Доступны" : "Недоступны", "Для запуска движка и управления службой запустите приложение от администратора."));
         try
         {
             var count = (await strategies.GetStrategiesAsync(cancellationToken)).Count;
@@ -137,8 +145,9 @@ public sealed class DiagnosticService : IDiagnosticService
             var names = await system.GetProcessNamesAsync(ct);
             var known = new[] { "goodbyedpi", "AdguardSvc", "Adguard", "BHSvc", "ciadpi", "ByeDPI", "dvtws" };
             var found = names.Where(name => known.Contains(name, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var winwsCount = names.Count(name => name.Equals("winws", StringComparison.OrdinalIgnoreCase));
-            if (winwsCount > 1) found.Add($"winws: {winwsCount} процессов");
+            var winwsCount = names.Count(name => name.Equals("winws", StringComparison.OrdinalIgnoreCase))
+                           + names.Count(name => name.Equals("winws2", StringComparison.OrdinalIgnoreCase));
+            if (winwsCount > 1) found.Add($"winws/winws2: {winwsCount} процессов");
             return (found.Count == 0, found.Count == 0 ? "Из известных процессов фильтрации конфликтующие программы не обнаружены." : "Возможная дополнительная фильтрация: " + string.Join(", ", found));
         });
         foreach (var name in new[] { "GoodbyeDPI", "discordfix_zapret", "winws1", "winws2" })
@@ -303,7 +312,7 @@ internal sealed class WindowsDiagnosticSystemProbe : IDiagnosticSystemProbe
     {
         if (processId <= 0) throw new ArgumentOutOfRangeException(nameof(processId));
         var script = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding; " +
-            $"Get-CimInstance -ClassName Win32_Process -Filter \"ProcessId = {processId.ToString(System.Globalization.CultureInfo.InvariantCulture)} AND Name = 'winws.exe'\" -ErrorAction Stop | Select-Object -ExpandProperty CommandLine";
+            $"Get-CimInstance -ClassName Win32_Process -Filter \"ProcessId = {processId.ToString(System.Globalization.CultureInfo.InvariantCulture)} AND (Name = 'winws.exe' OR Name = 'winws2.exe')\" -ErrorAction Stop | Select-Object -ExpandProperty CommandLine";
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,

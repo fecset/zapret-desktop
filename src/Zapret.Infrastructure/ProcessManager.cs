@@ -29,7 +29,8 @@ public sealed class ZapretProcessManager : IZapretProcessManager
     public event Action<string, string>? OutputReceived;
 
     public ZapretProcessManager(IZapretDistribution distribution, IServiceManager service)
-        : this(distribution, service, TerminateProcessAsync, new WinDivertDriver(), () => Process.GetProcessesByName("winws")) { }
+        : this(distribution, service, TerminateProcessAsync, new WinDivertDriver(), 
+            () => Process.GetProcessesByName("winws").Concat(Process.GetProcessesByName("winws2")).ToArray()) { }
 
     internal ZapretProcessManager(IZapretDistribution distribution, IServiceManager service,
         Func<Process, CancellationToken, Task> terminateProcess, WinDivertDriver driver, Func<Process[]> findWinws)
@@ -85,8 +86,10 @@ public sealed class ZapretProcessManager : IZapretProcessManager
         try
         {
             var current = await GetStatusAsync(cancellationToken);
-            if (!current.CanStart) throw new InvalidOperationException("winws.exe уже запущен либо остановка службы zapret не подтверждена. Дождитесь завершения операции или проверьте службу.");
-            var exe = SafePaths.RequireDirectFile(distribution.Root, Path.Combine(distribution.BinDirectory, "winws.exe"));
+            if (!current.CanStart) throw new InvalidOperationException("winws already running or zapret service stop not confirmed. Wait for the operation to complete or check the service.");
+            var exe = distribution.FindEngineExecutable() 
+                ?? throw new InvalidOperationException("Engine executable (winws.exe or winws2.exe) not found in bin directory.");
+            exe = SafePaths.RequireDirectFile(distribution.Root, exe);
             var info = new ProcessStartInfo(exe) { WorkingDirectory = distribution.BinDirectory, UseShellExecute = false,
                 CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             foreach (var arg in strategy.Arguments) info.ArgumentList.Add(arg);
@@ -95,7 +98,7 @@ public sealed class ZapretProcessManager : IZapretProcessManager
             candidate.ErrorDataReceived += (_, e) => { if (e.Data is not null) OutputReceived?.Invoke("ERROR", e.Data); };
             try
             {
-                if (!candidate.Start()) throw new InvalidOperationException("Не удалось запустить winws.exe.");
+                if (!candidate.Start()) throw new InvalidOperationException("Не удалось запустить движок zapret.");
             }
             catch
             {
@@ -108,7 +111,7 @@ public sealed class ZapretProcessManager : IZapretProcessManager
             candidate.BeginOutputReadLine();
             candidate.BeginErrorReadLine();
             await Task.Delay(400, cancellationToken);
-            if (candidate.HasExited) throw new InvalidOperationException($"winws.exe завершился сразу после запуска (код {candidate.ExitCode}). Проверьте права администратора и журнал.");
+            if (candidate.HasExited) throw new InvalidOperationException($"Движок zapret завершился сразу после запуска (код {candidate.ExitCode}). Проверьте права администратора и журнал.");
             return await GetStatusAsync(cancellationToken);
         }
         finally { gate.Release(); }
@@ -123,7 +126,7 @@ public sealed class ZapretProcessManager : IZapretProcessManager
             if (await service.GetStatusAsync(cancellationToken) is not ("Stopped" or "NotInstalled"))
                 await service.StopAsync(cancellationToken);
             if ((await GetStatusAsync(cancellationToken)).State == ZapretRunState.External)
-                throw new InvalidOperationException("winws.exe запущен другим приложением. Остановите его там, где он был запущен.");
+                throw new InvalidOperationException("Движок запущен другим приложением. Остановите его там, где он был запущен.");
             if (!await driver.UnloadAsync(cancellationToken))
                 throw new InvalidOperationException("WinDivert ещё используется работающим Zapret. Повторите остановку после завершения winws и службы.");
             driverCleanupPending = false;
@@ -161,7 +164,7 @@ public sealed class ZapretProcessManager : IZapretProcessManager
         }
         catch (InvalidOperationException) when (live.HasExited) { }
         // Keep ownership after a failed Kill or cancelled wait so another stop can retry.
-        if (!live.HasExited) throw new InvalidOperationException("Не удалось дождаться завершения winws.exe.");
+        if (!live.HasExited) throw new InvalidOperationException("Не удалось дождаться завершения движка zapret.");
         live.Dispose();
         owned = null;
         strategyId = null;

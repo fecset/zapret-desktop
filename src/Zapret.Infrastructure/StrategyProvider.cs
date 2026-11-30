@@ -64,7 +64,9 @@ public static class BatStrategyParser
     {
         SafePaths.RequireDirectFile(root, sourceFile);
         var lines = source.Replace("\r", "").Split('\n');
-        var start = Array.FindIndex(lines, x => x.TrimStart().StartsWith("start ", StringComparison.OrdinalIgnoreCase) && x.Contains("winws.exe", StringComparison.OrdinalIgnoreCase));
+        // Support both winws.exe (zapret 1.x) and winws2.exe (zapret 2.x)
+        var start = Array.FindIndex(lines, x => x.TrimStart().StartsWith("start ", StringComparison.OrdinalIgnoreCase) && 
+            (x.Contains("winws.exe", StringComparison.OrdinalIgnoreCase) || x.Contains("winws2.exe", StringComparison.OrdinalIgnoreCase)));
         if (start < 0) throw new FormatException("No winws invocation found.");
         var command = new StringBuilder();
         for (var i = start; i < lines.Length; i++)
@@ -76,11 +78,20 @@ public static class BatStrategyParser
             if (i == lines.Length - 1) throw new FormatException("Unfinished batch continuation.");
         }
         var raw = command.ToString();
-        var exeEnd = raw.IndexOf("winws.exe\"", StringComparison.OrdinalIgnoreCase);
+        // Find the end of either winws.exe or winws2.exe
+        int exeEnd = -1;
+        var exe2Index = raw.IndexOf("winws2.exe\"", StringComparison.OrdinalIgnoreCase);
+        var exeIndex = raw.IndexOf("winws.exe\"", StringComparison.OrdinalIgnoreCase);
+        
+        if (exe2Index >= 0 && (exeIndex < 0 || exe2Index < exeIndex))
+            exeEnd = exe2Index + "winws2.exe\"".Length;
+        else if (exeIndex >= 0)
+            exeEnd = exeIndex + "winws.exe\"".Length;
+            
         if (exeEnd < 0) throw new FormatException("Unsupported winws invocation.");
-        raw = raw[(exeEnd + "winws.exe\"".Length)..];
+        raw = raw[exeEnd..];
         raw = raw.Replace("^!", "!");
-        var knownVariables = new[] { "%BIN%", "%LISTS%", "%GameFilterTCP%", "%GameFilterUDP%" };
+        var knownVariables = new[] { "%BIN%", "%LISTS%", "%LUA%", "%GameFilterTCP%", "%GameFilterUDP%" };
         var syntax = raw;
         foreach (var variable in knownVariables) syntax = syntax.Replace(variable, "", StringComparison.OrdinalIgnoreCase);
         if (syntax.IndexOfAny(['%', '^', '&', '|', '>', '<']) >= 0)
@@ -88,8 +99,10 @@ public static class BatStrategyParser
         // Parse the BAT template before inserting paths; inserted characters are argument data.
         var bin = Path.Combine(root, "bin") + Path.DirectorySeparatorChar;
         var lists = Path.Combine(root, "lists") + Path.DirectorySeparatorChar;
+        var lua = Path.Combine(root, "lua") + Path.DirectorySeparatorChar;
         var tokens = Tokenize(raw).Select(token => token.Replace("%BIN%", bin, StringComparison.OrdinalIgnoreCase)
             .Replace("%LISTS%", lists, StringComparison.OrdinalIgnoreCase)
+            .Replace("%LUA%", lua, StringComparison.OrdinalIgnoreCase)
             .Replace("%GameFilterTCP%", game.Mode is GameFilterMode.All or GameFilterMode.Tcp ? game.TcpPorts : "12", StringComparison.OrdinalIgnoreCase)
             .Replace("%GameFilterUDP%", game.Mode is GameFilterMode.All or GameFilterMode.Udp ? game.UdpPorts : "12", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (tokens.Length == 0 || tokens.Any(x => !x.StartsWith("--", StringComparison.Ordinal)))
@@ -97,7 +110,9 @@ public static class BatStrategyParser
         foreach (var arg in tokens)
         {
             var value = arg[(arg.IndexOf('=') + 1)..];
-            if (Path.IsPathFullyQualified(value)) SafePaths.RequireDirectFile(root, value);
+            // Strip leading '@' used by winws2 for file-sourced arguments (e.g. --lua-init=@"path")
+            var filePath = value.TrimStart('@');
+            if (Path.IsPathFullyQualified(filePath)) SafePaths.RequireDirectFile(root, filePath);
         }
         return tokens;
     }

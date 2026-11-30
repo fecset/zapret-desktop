@@ -446,7 +446,7 @@ public sealed class EngineeringDashboardTests
             Assert.InRange(caption.TranslatePoint(default, frame)!.Value.X, 20.5, 21.5);
         }
         foreach (var (id, bottomText) in new[] { ("ServiceAvailability", "HTTPS-проверка не подтверждает воспроизведение видео YouTube и голосовую связь Discord."),
-                     ("ComponentStatus", "winws.exe · PID 1234") })
+                     ("ComponentStatus", "winws · PID 1234") })
         {
             var frame = FindById<Border>(window, id);
             var text = frame.GetLogicalDescendants().OfType<TextBlock>().Single(t => t.Text == bottomText);

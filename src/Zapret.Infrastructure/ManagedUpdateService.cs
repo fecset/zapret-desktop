@@ -523,7 +523,11 @@ public sealed class ManagedUpdateService : IManagedUpdateService
         var candidate = new ZapretDistribution(root);
         var missing = candidate.Validate();
         if (missing.Count > 0) throw new InvalidDataException("Incomplete zapret package: " + string.Join(", ", missing));
-        foreach (var binary in new[] { "bin/winws.exe", "bin/cygwin1.dll", "bin/WinDivert.dll", "bin/WinDivert64.sys" })
+        // Validate engine executable (winws2.exe for 2.x, winws.exe for 1.x) and common binaries
+        var engineExe = candidate.FindEngineExecutable()
+            ?? throw new InvalidDataException("Engine executable (winws.exe or winws2.exe) not found in bin directory.");
+        UpdateFiles.RequirePe(engineExe);
+        foreach (var binary in new[] { "bin/cygwin1.dll", "bin/WinDivert.dll", "bin/WinDivert64.sys" })
             UpdateFiles.RequirePe(Path.Combine(root, binary));
         var strategies = new BatStrategyProvider(candidate);
         var parsed = await strategies.GetStrategiesAsync(ct);

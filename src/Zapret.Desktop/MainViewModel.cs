@@ -558,7 +558,7 @@ public sealed partial class MainViewModel(IZapretDistribution distribution, IStr
         {
             if (ex is InterruptedTestRecoveryException) RecoveryRequired = true;
             Message = "Ошибка: " + (ex.Message.Contains("No process is associated with this object", StringComparison.OrdinalIgnoreCase)
-                ? "Не удалось получить состояние winws.exe. Повторите действие и проверьте журнал."
+                ? "Не удалось получить состояние движка zapret. Повторите действие и проверьте журнал."
                 : ex is System.ComponentModel.Win32Exception { NativeErrorCode: 5 }
                     ? "Для этого действия нужны права администратора. Перезапустите приложение с повышенными правами."
                     : ex.Message);

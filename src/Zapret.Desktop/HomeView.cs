@@ -57,7 +57,7 @@ public sealed partial class MainWindow
                 ZapretRunState.Running or ZapretRunState.ServiceRunning => "Работает",
                 ZapretRunState.External => "Внешний процесс",
                 _ => uncertain ? "Не подтверждено" : "Остановлен"
-            }, vm.Status?.ProcessId is { } pid ? $"winws.exe · PID {pid}" : "winws.exe", statusColor);
+            }, vm.Status?.ProcessId is { } pid ? $"winws · PID {pid}" : "winws", statusColor);
         var driver = vm.Status?.DriverStatus;
         AddMetric(metrics, 1, "СЕТЕВОЙ ДРАЙВЕР", driver switch
             {

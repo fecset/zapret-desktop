@@ -31,7 +31,7 @@ public sealed class DiagnosticTests
                 new Privilege(), new FailedProcess(), new FakeSystem());
             var result = await service.RunAsync();
             Assert.Contains(result, item => item.Name == "Состояние Zapret" && !item.Passed && item.Detail.Contains("runtime unavailable"));
-            Assert.Contains(result, item => item.Name == "bin/winws.exe" && !item.Passed);
+            Assert.Contains(result, item => item.Name == "Engine (winws/winws2)" && !item.Passed);
             Assert.Contains(result, item => item.Name == "DNS discord.com" && item.Passed);
         }
         finally { Directory.Delete(root, recursive: true); }

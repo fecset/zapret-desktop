@@ -19,10 +19,32 @@ public sealed class ZapretDistribution(string root) : IZapretDistribution
             return Regex.Match(File.ReadAllText(file), "LOCAL_VERSION=([0-9.]+)").Groups[1].Value is { Length: > 0 } version ? version : null;
         }
     }
+    
+    /// <summary>
+    /// Finds the engine executable (winws.exe or winws2.exe) in the bin directory.
+    /// Returns the first match or null if not found.
+    /// </summary>
+    public string? FindEngineExecutable()
+    {
+        var binPath = BinDirectory;
+        if (!Directory.Exists(binPath)) return null;
+        
+        // Look for both winws.exe and winws2.exe for version compatibility
+        foreach (var name in new[] { "winws2.exe", "winws.exe" })
+        {
+            var fullPath = Path.Combine(binPath, name);
+            if (File.Exists(fullPath)) return fullPath;
+        }
+        return null;
+    }
+    
     public IReadOnlyList<string> Validate()
     {
         var missing = new List<string>();
-        foreach (var file in new[] { "bin/winws.exe", "bin/cygwin1.dll", "bin/WinDivert.dll", "bin/WinDivert64.sys", "service.bat", "lists/list-general.txt" })
+        var engineExe = FindEngineExecutable();
+        if (engineExe is null) missing.Add("bin/winws.exe or bin/winws2.exe");
+        
+        foreach (var file in new[] { "bin/cygwin1.dll", "bin/WinDivert.dll", "bin/WinDivert64.sys", "service.bat", "lists/list-general.txt" })
             if (!File.Exists(Path.Combine(Root, file))) missing.Add(file);
         if (!Directory.Exists(ListsDirectory)) missing.Add("lists/");
         if (!Directory.Exists(Root) || !Directory.EnumerateFiles(Root, "general*.bat").Any()) missing.Add("general*.bat");
