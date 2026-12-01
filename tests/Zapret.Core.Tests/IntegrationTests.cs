@@ -99,8 +99,10 @@ public class IntegrationTests
     {
         var provider = new BatStrategyProvider(new ZapretDistribution(Root));
         var strategies = await provider.GetStrategiesAsync();
-        Assert.Equal(22, strategies.Count);
-        Assert.All(strategies, x => Assert.StartsWith("--wf-tcp=", x.Arguments[0]));
+        var strategyFiles = Directory.GetFiles(Root, "general*.bat", SearchOption.TopDirectoryOnly);
+        Assert.Equal(strategyFiles.Length, strategies.Count);
+        Assert.All(strategies, x => Assert.True(x.Arguments[0].StartsWith("--wf-tcp=", StringComparison.Ordinal) ||
+            x.Arguments[0].StartsWith("--wf-tcp-out=", StringComparison.Ordinal)));
         Assert.All(strategies, x => Assert.True(x.Arguments.Count > 20));
     }
 
@@ -148,6 +150,39 @@ public class IntegrationTests
         var source = "start \"test\" /min \"%BIN%winws.exe\" --filter-tcp=%UNTRUSTED%";
         Assert.Throws<FormatException>(() => BatStrategyParser.Parse(source, Root, sourceFile,
             new GameFilterSettings(GameFilterMode.Disabled, "1024-65535", "1024-65535")));
+    }
+
+    [Fact]
+    public async Task ParsesZapret2ArgumentsAcrossBlankContinuationLines()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var luaDirectory = Path.Combine(root, "lua");
+        Directory.CreateDirectory(luaDirectory);
+        var sourceFile = Path.Combine(root, "general YouTube WS.bat");
+        await File.WriteAllTextAsync(sourceFile, string.Empty);
+        await File.WriteAllTextAsync(Path.Combine(luaDirectory, "blobs.lua"), string.Empty);
+        await File.WriteAllTextAsync(Path.Combine(luaDirectory, "zapret-lib.lua"), string.Empty);
+
+        try
+        {
+            var source = "start \"zapret\" /min \"%BIN%winws2.exe\" --wf-tcp-out=443 ^\r\n\r\n" +
+                         "--lua-init=@\"%LUA%blobs.lua\" ^\r\n" +
+                         "\r\n--lua-init=@\"%LUA%zapret-lib.lua\" ^\r\n" +
+                         "--name=\"Domain Quic\" ^\r\n--filter-udp=443";
+            var arguments = BatStrategyParser.Parse(source, root, sourceFile,
+                new GameFilterSettings(GameFilterMode.Disabled, "1024-65535", "1024-65535"));
+
+            Assert.Equal(5, arguments.Count);
+            Assert.Equal("--wf-tcp-out=443", arguments[0]);
+            Assert.Equal("--lua-init=@" + Path.Combine(luaDirectory, "blobs.lua"), arguments[1]);
+            Assert.Equal("--lua-init=@" + Path.Combine(luaDirectory, "zapret-lib.lua"), arguments[2]);
+            Assert.Equal("--name=Domain Quic", arguments[3]);
+            Assert.Equal("--filter-udp=443", arguments[4]);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

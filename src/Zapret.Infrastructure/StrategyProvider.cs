@@ -72,6 +72,9 @@ public static class BatStrategyParser
         for (var i = start; i < lines.Length; i++)
         {
             var line = lines[i].Trim();
+            // zapret 2.x BAT files use visual blank lines inside the continued start command.
+            // Ignore them so Desktop can pass the complete argument list to the engine directly.
+            if (line.Length == 0) continue;
             var continues = line.EndsWith('^');
             command.Append(continues ? line[..^1] : line).Append(' ');
             if (!continues) break;
