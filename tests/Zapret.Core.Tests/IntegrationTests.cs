@@ -186,6 +186,15 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task StrategyTesterRecognizesBothEngineProcessNames()
+    {
+        var source = await DesktopStrategyScript.ReadSourceAsync(CancellationToken.None);
+
+        Assert.Contains("Get-Process -Name \"winws\", \"winws2\"", source, StringComparison.Ordinal);
+        Assert.Contains("Name='winws.exe' OR Name='winws2.exe'", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TokenizerPreservesQuotedSpaces()
     {
         Assert.Equal(["--hostlist=C:\\A B\\list.txt", "--new"],
