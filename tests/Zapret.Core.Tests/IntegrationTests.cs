@@ -185,6 +185,36 @@ public class IntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData("ws-disorder", "midsld-1", true)]
+    [InlineData("ws-disorder2", "sld+2,midsld+2,endhost-3", true)]
+    [InlineData("ws-fake", "blob=gz", true)]
+    [InlineData("disabled", "", false)]
+    public async Task ParsesZapret2YoutubeWsVariables(string mode, string expected, bool enabled)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "utils"));
+        var sourceFile = Path.Combine(root, "general.bat");
+        await File.WriteAllTextAsync(sourceFile, string.Empty);
+        await File.WriteAllTextAsync(Path.Combine(root, "utils", "youtube_ws.enabled"), "mode=" + mode);
+
+        try
+        {
+            var source = "start \"zapret\" /min \"%BIN%winws2.exe\" --wf-tcp-out=443 %YoutubeWSOptions% ^\r\n" +
+                         "%YoutubeWSProfile% ^\r\n--name=DomainTLS --filter-tcp=443";
+            var arguments = BatStrategyParser.Parse(source, root, sourceFile,
+                new GameFilterSettings(GameFilterMode.Disabled, "1024-65535", "1024-65535"));
+
+            Assert.DoesNotContain(arguments, argument => argument.Contains('%'));
+            Assert.Equal(enabled, arguments.Any(argument => argument.StartsWith("--name=GooglevideoWS", StringComparison.Ordinal)));
+            if (enabled) Assert.Contains(arguments, argument => argument.Contains(expected, StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task StrategyTesterRecognizesBothEngineProcessNames()
     {

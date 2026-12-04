@@ -516,7 +516,7 @@ public sealed class ManagedUpdateService : IManagedUpdateService
         throw new InvalidDataException("The update ZIP does not have a supported package layout.");
     }
 
-    private static async Task ValidateDistributionAsync(string root, CancellationToken ct)
+    private static Task ValidateDistributionAsync(string root, CancellationToken ct)
     {
         UpdateFiles.RequireNoLinks(root);
         if (!Directory.Exists(root)) throw new InvalidDataException("The package does not contain a zapret distribution.");
@@ -529,10 +529,11 @@ public sealed class ManagedUpdateService : IManagedUpdateService
         UpdateFiles.RequirePe(engineExe);
         foreach (var binary in new[] { "bin/cygwin1.dll", "bin/WinDivert.dll", "bin/WinDivert64.sys" })
             UpdateFiles.RequirePe(Path.Combine(root, binary));
-        var strategies = new BatStrategyProvider(candidate);
-        var parsed = await strategies.GetStrategiesAsync(ct);
-        if (parsed.Count == 0 || strategies.Errors.Count > 0)
-            throw new InvalidDataException("The package contains missing or unsupported strategies: " + string.Join("; ", strategies.Errors));
+        // Strategy syntax support belongs to the installed Desktop version. A newer distribution
+        // may introduce valid BAT constructs before Desktop learns to parse them; diagnostics
+        // report unsupported strategies after installation without blocking the update itself.
+        ct.ThrowIfCancellationRequested();
+        return Task.CompletedTask;
     }
 
     private static async Task CopyBoundedAsync(Stream input, Stream output, long limit, CancellationToken ct)

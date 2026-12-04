@@ -304,13 +304,14 @@ public sealed class ManagedUpdateTests : IDisposable
     }
 
     [Fact]
-    public async Task RejectsInvalidStrategyOrMissingBinary()
+    public async Task RejectsMissingBinaryButAcceptsUnknownStrategySyntax()
     {
         using var missing = Client(Zip(DistributionFiles().Where(x => x.Item1 != "bin/winws.exe")));
         await Assert.ThrowsAsync<InvalidDataException>(() => Service(missing).PrepareDistributionAsync());
         using var strategy = Client(Zip(DistributionFiles().Where(x => x.Item1 != "general.bat")
             .Append(("general.bat", Encoding.UTF8.GetBytes("start \"zapret\" \"%BIN%winws.exe\" --bad=%EVIL%")))));
-        await Assert.ThrowsAsync<InvalidDataException>(() => Service(strategy).PrepareDistributionAsync());
+        var plan = await Service(strategy).PrepareDistributionAsync();
+        Assert.Equal("1.11.0", plan.Version);
     }
 
     [Theory]

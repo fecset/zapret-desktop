@@ -94,7 +94,14 @@ public static class BatStrategyParser
         if (exeEnd < 0) throw new FormatException("Unsupported winws invocation.");
         raw = raw[exeEnd..];
         raw = raw.Replace("^!", "!");
-        var knownVariables = new[] { "%BIN%", "%LISTS%", "%LUA%", "%GameFilterTCP%", "%GameFilterUDP%" };
+        var hasYoutubeWsVariables = raw.Contains("%YoutubeWSOptions%", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("%YoutubeWSProfile%", StringComparison.OrdinalIgnoreCase);
+        (string Options, string Profile) youtubeWs = hasYoutubeWsVariables
+            ? ReadYoutubeWsArguments(root) : (string.Empty, string.Empty);
+        var knownVariables = new[] { "%BIN%", "%LISTS%", "%LUA%", "%GameFilterTCP%", "%GameFilterUDP%",
+            "%YoutubeWSOptions%", "%YoutubeWSProfile%" };
+        raw = raw.Replace("%YoutubeWSOptions%", youtubeWs.Options, StringComparison.OrdinalIgnoreCase)
+            .Replace("%YoutubeWSProfile%", youtubeWs.Profile, StringComparison.OrdinalIgnoreCase);
         var syntax = raw;
         foreach (var variable in knownVariables) syntax = syntax.Replace(variable, "", StringComparison.OrdinalIgnoreCase);
         if (syntax.IndexOfAny(['%', '^', '&', '|', '>', '<']) >= 0)
@@ -118,6 +125,32 @@ public static class BatStrategyParser
             if (Path.IsPathFullyQualified(filePath)) SafePaths.RequireDirectFile(root, filePath);
         }
         return tokens;
+    }
+
+    private static (string Options, string Profile) ReadYoutubeWsArguments(string root)
+    {
+        var settingsFile = Path.Combine(root, "utils", "youtube_ws.enabled");
+        var mode = File.Exists(settingsFile)
+            ? File.ReadLines(settingsFile).Select(line => line.Trim()).FirstOrDefault(line => line.StartsWith("mode=", StringComparison.OrdinalIgnoreCase))?[5..].Trim()
+            : "ws-disorder";
+        mode = string.IsNullOrEmpty(mode) ? "ws-disorder" : mode.ToLowerInvariant();
+
+        var actions = mode switch
+        {
+            "disabled" => null,
+            "ws-fake" => "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero",
+            "ws-disorder" => "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero",
+            "ws-disorder2" => "--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero",
+            _ => throw new FormatException("Unsupported YouTube WS mode in youtube_ws.enabled.")
+        };
+        if (actions is null) return (string.Empty, string.Empty);
+
+        var options = "--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"..\\lua\\wssize-compensate.lua\" --lua-init=@\"..\\lua\\wssize-retry.lua\"";
+        if (mode == "ws-fake") options += " --blob=gz:0x00000000";
+        var profile = "--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all " +
+            "--in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate " +
+            "--in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello " + actions + " --new";
+        return (options, profile);
     }
 
     public static IReadOnlyList<string> Tokenize(string command)
