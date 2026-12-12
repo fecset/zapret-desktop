@@ -25,6 +25,31 @@ public sealed class TransportTests
         Assert.Equal(sent, result);
     }
     [Fact]
+    public async Task SniFrontingConnectsWhileValidatingTrustedCertificateAndActualHost()
+    {
+        await using var local = await LocalServer.StartAsync();
+        await using var remote = await WebSocketUpstream.ConnectAsync(local.Host, "127.0.0.1", "/apiws", "WebSocket Fronting", 4096,
+            TestContext.Current.CancellationToken, local.Trust(), sni: "sprinthost.ru");
+        byte[] sent = [3, 1, 4, 1]; await remote.SendAsync(sent, TestContext.Current.CancellationToken);
+        var result = new byte[4]; var offset = 0;
+        while (offset < result.Length) offset += await remote.ReceiveAsync(result.AsMemory(offset), TestContext.Current.CancellationToken);
+        Assert.Equal(sent, result);
+        // Untrusted certificate must still be rejected even with SNI fronting enabled.
+        await Assert.ThrowsAnyAsync<WebSocketException>(() => WebSocketUpstream.ConnectAsync(local.Host, "127.0.0.1", "/apiws", "WebSocket Fronting", 4096,
+            TestContext.Current.CancellationToken, sni: "sprinthost.ru"));
+    }
+    [Fact]
+    public async Task PlaintextWebSocketHandshakeAndBinaryRoundTrip()
+    {
+        await using var local = await LocalServer.StartAsync();
+        await using var remote = await WebSocketUpstream.ConnectAsync(local.PlainHost, "127.0.0.1", "/apiws", "local plain WS", 4096,
+            TestContext.Current.CancellationToken, secure: false, port: local.PlainPort);
+        byte[] sent = [9, 8, 7, 6]; await remote.SendAsync(sent, TestContext.Current.CancellationToken);
+        var result = new byte[4]; var offset = 0;
+        while (offset < result.Length) offset += await remote.ReceiveAsync(result.AsMemory(offset), TestContext.Current.CancellationToken);
+        Assert.Equal(sent, result); Assert.True(local.UsedPlainWebSocket);
+    }
+    [Fact]
     public async Task UntrustedCertificateIsRejected()
     {
         await using var local = await LocalServer.StartAsync();
@@ -49,8 +74,11 @@ public sealed class TransportTests
     }
     private sealed class LocalServer(WebApplication app, X509Certificate2 certificate) : IAsyncDisposable
     {
-        public string Host => "localhost:" + new Uri(app.Urls.Single()).Port;
+        public string Host => "localhost:" + new Uri(app.Urls.Single(x => x.StartsWith("https://", StringComparison.OrdinalIgnoreCase))).Port;
+        public string PlainHost => "localhost:" + PlainPort;
+        public int PlainPort => new Uri(app.Urls.Single(x => x.StartsWith("http://", StringComparison.OrdinalIgnoreCase))).Port;
         public bool UsedHttp2;
+        public bool UsedPlainWebSocket;
         public SocketsHttpHandler Trust()
         {
             var policy = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust, RevocationMode = X509RevocationMode.NoCheck };
@@ -65,10 +93,15 @@ public sealed class TransportTests
             using var temporary = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
             var certificate = X509CertificateLoader.LoadPkcs12(temporary.Export(X509ContentType.Pfx), null);
             var builder = WebApplication.CreateSlimBuilder(); builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => { listen.Protocols = HttpProtocols.Http1AndHttp2; listen.UseHttps(certificate); }));
+            builder.WebHost.ConfigureKestrel(options =>
+            {
+                options.Listen(IPAddress.Loopback, 0, listen => { listen.Protocols = HttpProtocols.Http1AndHttp2; listen.UseHttps(certificate); });
+                options.Listen(IPAddress.Loopback, 0);
+            });
             var app = builder.Build(); var local = new LocalServer(app, certificate); app.UseWebSockets();
             app.Map("/apiws", async context =>
             {
+                if (!context.Request.IsHttps) local.UsedPlainWebSocket = true;
                 using var ws = await context.WebSockets.AcceptWebSocketAsync("binary"); var buffer = new byte[4096];
                 try
                 {

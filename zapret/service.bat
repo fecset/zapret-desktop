@@ -1,12 +1,7 @@
 @echo off
-set "LOCAL_VERSION=1.10.4"
+set "LOCAL_VERSION=2.0.0"
 
 :: External commands
-if "%~1"=="get_ipset_status" (
-    call :safe_file_operation ipset-status "%~dp0lists\ipset-all.txt" ""
-    exit /b
-)
-
 if "%~1"=="status_zapret" (
     call :test_service zapret soft
     call :tcp_enable
@@ -29,6 +24,11 @@ if "%~1"=="check_updates" (
 
 if "%~1"=="load_game_filter" (
     call :game_switch_status
+    exit /b
+)
+
+if "%~1"=="load_youtube_ws" (
+    call :youtube_ws_status
     exit /b
 )
 
@@ -65,6 +65,7 @@ cls
 
 call :ipset_switch_status
 call :game_switch_status
+call :youtube_ws_status
 call :check_updates_switch_status
 call :get_strategy_name
 
@@ -76,30 +77,36 @@ echo.  !CurrentStrategy!
 echo   ----------------------------------------
 echo.
 echo   :: SERVICE
-echo      1. Install Service
+sc query "zapret" >nul 2>&1
+if errorlevel 1 (
+    echo      1. Install Service
+) else (
+    echo      1. Reinstall Service
+)
 echo      2. Remove Services
 echo      3. Check Status
 echo.
 echo   :: SETTINGS
-echo      4. Game Filter         [!GameFilterStatus!]
-echo      5. IPSet Filter        [!IPsetStatus!]
-echo      6. Auto-Update Check   [!CheckUpdatesStatus!]
-echo      7. Replace active fakes
+echo      4. Game Filter            [!GameFilterStatus!]
+echo      5. IPSet Filter           [!IPsetStatus!]
+echo      6. Auto-Update Check      [!CheckUpdatesStatus!]
+echo      7. YouTube WS             [!YoutubeWSMode!]
+echo      8. Replace Active Fakes
 echo.
 echo   :: UPDATES
-echo      8. Update IPSet List
-echo      9. Update Hosts File
-echo      10. Check for Updates
+echo      9. Update IPSet List
+echo      10. Update Hosts File
+echo      11. Check for Updates
 echo.
 echo   :: TOOLS
-echo      11. Run Diagnostics
-echo      12. Run Tests
+echo      12. Run Diagnostics
+echo      13. Run Tests
 echo.
 echo   ----------------------------------------
 echo      0. Exit
 echo.
 
-set /p menu_choice=   Select option (0-12): 
+set /p "menu_choice=   Select option (0-13): "
 
 if "%menu_choice%"=="1" goto service_install
 if "%menu_choice%"=="2" goto service_remove
@@ -107,12 +114,13 @@ if "%menu_choice%"=="3" goto service_status
 if "%menu_choice%"=="4" goto game_switch
 if "%menu_choice%"=="5" goto ipset_switch
 if "%menu_choice%"=="6" goto check_updates_switch
-if "%menu_choice%"=="7" goto replace_active_fakes
-if "%menu_choice%"=="8" goto ipset_update
-if "%menu_choice%"=="9" goto hosts_update
-if "%menu_choice%"=="10" goto service_check_updates
-if "%menu_choice%"=="11" goto service_diagnostics
-if "%menu_choice%"=="12" goto run_tests
+if "%menu_choice%"=="7" goto youtube_ws_switch
+if "%menu_choice%"=="8" goto replace_active_fakes
+if "%menu_choice%"=="9" goto ipset_update
+if "%menu_choice%"=="10" goto hosts_update
+if "%menu_choice%"=="11" goto service_check_updates
+if "%menu_choice%"=="12" goto service_diagnostics
+if "%menu_choice%"=="13" goto run_tests
 if "%menu_choice%"=="0" exit /b
 goto menu
 
@@ -161,11 +169,11 @@ if not exist "%BIN_PATH%\*.sys" (
 )
 echo:
 
-tasklist /FI "IMAGENAME eq winws.exe" | find /I "winws.exe" > nul
+tasklist /FI "IMAGENAME eq winws2.exe" | find /I "winws2.exe" > nul
 if !errorlevel!==0 (
-    call :PrintGreen "Bypass (winws.exe) is RUNNING."
+    call :PrintGreen "Bypass (winws2.exe) is RUNNING."
 ) else (
-    call :PrintRed "Bypass (winws.exe) is NOT running."
+    call :PrintRed "Bypass (winws2.exe) is NOT running."
 )
 
 pause
@@ -209,9 +217,9 @@ if !errorlevel!==0 (
     echo Service "%SRVCNAME%" is not installed.
 )
 
-tasklist /FI "IMAGENAME eq winws.exe" | find /I "winws.exe" > nul
+tasklist | findstr /I /L /C:"winws.exe" /C:"winws2.exe" > nul
 if !errorlevel!==0 (
-    taskkill /IM winws.exe /F > nul
+    taskkill /IM winws.exe /IM winws2.exe /F > nul 2>&1
 )
 
 sc query "WinDivert" >nul 2>&1
@@ -249,13 +257,13 @@ for /f "delims=" %%F in ('powershell -NoProfile -Command "Get-ChildItem -Literal
     set "file!count!=%%F"
 )
 
-echo   0. Exit
+echo   0. Back
 
 echo.
 
 :: Choosing file
 set "choice="
-set /p "choice=Input option (0-!count!, default: 0): "
+set /p "choice=Select option (0-!count!, default: 0): "
 if "!choice!"=="" (
     set "choice=0"
 )
@@ -266,99 +274,64 @@ if "!choice!"=="0" (
 
 set "selectedFile=!file%choice%!"
 if not defined selectedFile (
-    echo Invalid choice, exiting...
+    echo Invalid option. Returning to the main menu.
     pause
     goto menu
 )
 
-:: Args that should be followed by value
-set "args_with_value=sni host altorder"
-
-:: Parsing args (mergeargs: 2=start param|3=arg with value|1=params args|0=default)
-set "args="
+:: Parsing args
+call :youtube_ws_status
+set "args=--chdir"
 set "capture=0"
-set "mergeargs=0"
-set "BIN=%~dp0bin\"
-set "LISTS=%~dp0lists\"
 set QUOTE="
 
-for /f "tokens=*" %%a in ('type "!selectedFile!"') do (
+for /f "usebackq tokens=*" %%a in ("!selectedFile!") do (
     set "line=%%a"
-    call set "line=%%line:^!=EXCL_MARK%%"
-    call set "line=!line!"
-
-    echo !line! | findstr /i "winws.exe" >nul
-    if not errorlevel 1 (
-        set "capture=1"
+    if !capture!==0 if /i "!line:~0,6!"=="start " (
+        set "tail=!line:*winws2.exe"=!"
+        if not "!tail!"=="!line!" (
+            set "line=!tail!"
+            set "capture=1"
+        )
     )
 
     if !capture!==1 (
-        if not defined args (
-            set "line=!line:*winws.exe"=!"
+        if "!line:~-1!"=="^" (
+            set "line=!line:~0,-1!"
+        ) else (
+            set "capture=2"
         )
+        if "!line:~0,1!"==" " set "line=!line:~1!"
+        if "!line:~-1!"==" " set "line=!line:~0,-1!"
 
-        set "temp_args="
-        for %%i in (!line!) do (
-            set "arg=%%i"
-
-            if not "!arg!"=="^" if not "!arg!"=="^^" (
-                if "!arg:~0,2!" EQU "--" if not !mergeargs!==0 (
-                    set "mergeargs=0"
-                )
-
-                if "!arg:~0,1!" EQU "!QUOTE!" (
-                    set "arg=!arg:~1,-1!"
-
-                    echo !arg! | findstr ":" >nul
-                    if !errorlevel!==0 (
-                        set "arg=\!QUOTE!!arg!\!QUOTE!"
-                    ) else if "!arg:~0,1!"=="@" (
-                        set "arg=\!QUOTE!@%~dp0!arg:~1!\!QUOTE!"
-                    ) else (
-                        set "arg=\!QUOTE!%~dp0!arg!\!QUOTE!"
-                    )
-                )
-
-                if !mergeargs!==1 (
-                    set "temp_args=!temp_args!,!arg!"
-                ) else if !mergeargs!==3 (
-                    set "temp_args=!temp_args!=!arg!"
-                    set "mergeargs=1"
-                ) else (
-                    set "temp_args=!temp_args! !arg!"
-                )
-
-                if "!arg:~0,2!" EQU "--" (
-                    set "mergeargs=2"
-                ) else if !mergeargs! GEQ 1 (
-                    if !mergeargs!==2 set "mergeargs=1"
-
-                    for %%x in (!args_with_value!) do (
-                        if /i "%%x"=="!arg!" (
-                            set "mergeargs=3"
-                        )
-                    )
-                )
-            )
-        )
-
-        if not "!temp_args!"=="" (
-            set "args=!args! !temp_args!"
-        )
+        set "line=!line:%%BIN%%=.\!"
+        set "line=!line:%%LISTS%%=..\lists\!"
+        set "line=!line:%%LUA%%=..\lua\!"
+        set "line=!line:%%GameFilter%%=%GameFilter%!"
+        set "line=!line:%%GameFilterTCP%%=%GameFilterTCP%!"
+        set "line=!line:%%GameFilterUDP%%=%GameFilterUDP%!"
+        set "line=!line:%%YoutubeWSOptions%%=%YoutubeWSOptions%!"
+        set "line=!line:%%YoutubeWSProfile%%=%YoutubeWSProfile%!"
+        set "args=!args! !line!"
     )
 )
+
+if not !capture!==2 (
+    echo Could not read the winws2 command from "!selectedFile!".
+    pause
+    goto menu
+)
+set "ARGS=!args:%QUOTE%=\%QUOTE%!"
 
 :: Creating service with parsed args
 call :tcp_enable
 
-set ARGS=%args%
-call set "ARGS=%%ARGS:EXCL_MARK=^!%%"
 echo Final args: !ARGS!
 set SRVCNAME=zapret
 
 net stop %SRVCNAME% >nul 2>&1
 sc delete %SRVCNAME% >nul 2>&1
-sc create %SRVCNAME% binPath= "\"%BIN_PATH%winws.exe\" !ARGS!" DisplayName= "zapret" start= auto
+sc create %SRVCNAME% binPath= "\"!BIN_PATH!winws2.exe\" !ARGS!" DisplayName= "zapret" start= auto
 sc description %SRVCNAME% "Zapret DPI bypass software"
 sc start %SRVCNAME%
 for %%F in ("!file%choice%!") do (
@@ -602,15 +575,59 @@ if exist "%hostsFile%" (
 )
 
 :: WinDivert conflict
-tasklist /FI "IMAGENAME eq winws.exe" | find /I "winws.exe" > nul
+tasklist /FI "IMAGENAME eq winws2.exe" | find /I "winws2.exe" > nul
 set "winws_running=!errorlevel!"
+
 sc query "WinDivert" | findstr /I "RUNNING STOP_PENDING" > nul
 set "windivert_running=!errorlevel!"
+
 if !winws_running! neq 0 if !windivert_running!==0 (
-    call :PrintYellow "[?] WinDivert is active without winws.exe. Another application may own the driver."
-    call :PrintYellow "Inspect its owner before stopping or removing it. Diagnostics leaves services unchanged."
+    call :PrintYellow "[?] winws2.exe is not running but WinDivert service is active. Attempting to delete WinDivert..."
+    
+    net stop "WinDivert" >nul 2>&1
+    sc delete "WinDivert" >nul 2>&1
+    sc query "WinDivert" >nul 2>&1
+    if !errorlevel!==0 (
+        call :PrintRed "[X] Failed to delete WinDivert. Checking for conflicting services..."
+        
+        set "conflicting_services=GoodbyeDPI"
+        set "found_conflict=0"
+        
+        for %%s in (!conflicting_services!) do (
+            sc query "%%s" >nul 2>&1
+            if !errorlevel!==0 (
+                call :PrintYellow "[?] Found conflicting service: %%s. Stopping and removing..."
+                net stop "%%s" >nul 2>&1
+                sc delete "%%s" >nul 2>&1
+                if !errorlevel!==0 (
+                    call :PrintGreen "Successfully removed service: %%s"
+                ) else (
+                    call :PrintRed "[X] Failed to remove service: %%s"
+                )
+                set "found_conflict=1"
+            )
+        )
+        
+        if !found_conflict!==0 (
+            call :PrintRed "[X] No conflicting services found. Check manually if any other bypass is using WinDivert."
+        ) else (
+            call :PrintYellow "[?] Attempting to delete WinDivert again..."
+
+            net stop "WinDivert" >nul 2>&1
+            sc delete "WinDivert" >nul 2>&1
+            sc query "WinDivert" >nul 2>&1
+            if !errorlevel! neq 0 (
+                call :PrintGreen "WinDivert successfully deleted after removing conflicting services"
+            ) else (
+                call :PrintRed "[X] WinDivert still cannot be deleted. Check manually if any other bypass is using WinDivert."
+            )
+        )
+    ) else (
+        call :PrintGreen "WinDivert successfully removed"
+    )
+    
+    echo:
 )
-echo:
 
 :: Conflicting bypasses
 set "conflicting_services=GoodbyeDPI discordfix_zapret winws1 winws2"
@@ -630,8 +647,31 @@ for %%s in (!conflicting_services!) do (
 )
 
 if !found_any_conflict!==1 (
-    call :PrintYellow "[?] Other bypass services found: !found_conflicts!"
-    call :PrintYellow "Manage these services in their owning applications. Diagnostics leaves them unchanged."
+    call :PrintRed "[X] Conflicting bypass services found: !found_conflicts!"
+    
+    set "CHOICE="
+    set /p "CHOICE=Do you want to remove these conflicting services? (Y/N) (default: N) "
+    if "!CHOICE!"=="" set "CHOICE=N"
+    if "!CHOICE!"=="y" set "CHOICE=Y"
+    
+    if /i "!CHOICE!"=="Y" (
+        for %%s in (!found_conflicts!) do (
+            call :PrintYellow "Stopping and removing service: %%s"
+            net stop "%%s" >nul 2>&1
+            sc delete "%%s" >nul 2>&1
+            if !errorlevel!==0 (
+                call :PrintGreen "Successfully removed service: %%s"
+            ) else (
+                call :PrintRed "[X] Failed to remove service: %%s"
+            )
+        )
+
+        net stop "WinDivert" >nul 2>&1
+        sc delete "WinDivert" >nul 2>&1
+        net stop "WinDivert14" >nul 2>&1
+        sc delete "WinDivert14" >nul 2>&1
+    )
+    
     echo:
 )
 
@@ -737,7 +777,7 @@ echo   5. Change TCP port range (current: %GameFilterTCPRange%)
 echo   6. Change UDP port range (current: %GameFilterUDPRange%)
 echo   7. Change TCP and UDP port ranges
 echo.
-echo.  0. Exit
+echo   0. Back
 echo.
 set "GameFilterChoice=0"
 set /p "GameFilterChoice=Select option (0-7, default: 0): "
@@ -836,6 +876,75 @@ exit /b
 exit /b
 
 
+:: YOUTUBE WS ===========================
+:youtube_ws_status
+set "YoutubeWSFile=%~dp0utils\youtube_ws.enabled"
+set "YoutubeWSRequestedMode="
+set "YoutubeWSMode="
+set "YoutubeWSModeCount=0"
+set "YoutubeWSOptions="
+set "YoutubeWSProfile="
+
+for /f "tokens=2 delims==" %%A in ('findstr /i /r /x /c:"mode=[a-z][a-z0-9-]*" "%YoutubeWSFile%" 2^>nul') do set "YoutubeWSRequestedMode=%%A"
+if not exist "%YoutubeWSFile%" set "YoutubeWSRequestedMode=ws-disorder"
+
+:: Mode name, ClientHello actions, optional global argument.
+call :youtube_ws_mode disabled
+call :youtube_ws_mode ws-fake "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero" "--blob=gz:0x00000000"
+call :youtube_ws_mode ws-disorder "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero"
+call :youtube_ws_mode ws-disorder2 "--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero"
+
+if not exist "%YoutubeWSFile%" call :save_youtube_ws_settings
+if /i "%YoutubeWSMode%"=="disabled" exit /b 0
+
+:: Both launch paths resolve these Lua files from bin.
+set "YoutubeWSOptions=--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"..\lua\wssize-compensate.lua" --lua-init=@"..\lua\wssize-retry.lua""
+if defined YoutubeWSExtra set "YoutubeWSOptions=%YoutubeWSOptions% %YoutubeWSExtra%"
+set "YoutubeWSProfile=--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello %YoutubeWSActions% --new"
+exit /b 0
+
+
+:youtube_ws_mode
+set /a YoutubeWSModeCount+=1
+set "YoutubeWSMode%YoutubeWSModeCount%=%~1"
+if /i not "%YoutubeWSRequestedMode%"=="%~1" (
+    if defined YoutubeWSMode exit /b 0
+    if /i not "%~1"=="disabled" exit /b 0
+)
+set "YoutubeWSMode=%~1"
+set "YoutubeWSActions=%~2"
+set "YoutubeWSExtra=%~3"
+exit /b 0
+
+
+:youtube_ws_switch
+cls
+echo.
+echo   YouTube WS [!YoutubeWSMode!]
+echo.
+for /l %%N in (1,1,!YoutubeWSModeCount!) do echo   %%N. !YoutubeWSMode%%N!
+echo   0. Back
+echo.
+set "YoutubeWSChoice="
+set /p "YoutubeWSChoice=Select option (0-!YoutubeWSModeCount!, default: 0): "
+set "YoutubeWSMode="
+for /l %%N in (1,1,!YoutubeWSModeCount!) do if "!YoutubeWSChoice!"=="%%N" set "YoutubeWSMode=!YoutubeWSMode%%N!"
+if not defined YoutubeWSMode goto menu
+call :save_youtube_ws_settings
+if errorlevel 1 (
+    echo Could not save the YouTube WS setting
+) else (
+    echo Restart the strategy or reinstall the service to apply the change
+)
+pause
+goto menu
+
+
+:save_youtube_ws_settings
+> "%YoutubeWSFile%" (echo mode=%YoutubeWSMode%) || exit /b 1
+exit /b 0
+
+
 :: CHECK UPDATES SWITCH =================
 :check_updates_switch_status
 chcp 437 > nul
@@ -918,8 +1027,6 @@ echo Enter the fake type number and the fake file number to replace it with.
 echo Example: 1 4 (replaces Discord UDP with fake file under number 4)
 echo          2 1 (replaces GameFilter UDP with fake file under number 1)
 echo.
-echo Press ENTER or 0 to return.
-echo.
 echo   ----------------------------------------
 echo.
 echo Fake types:
@@ -928,6 +1035,8 @@ echo   2. GameFilter UDP  (current: !current_game_fake!)
 echo.
 echo Fake files:
 for /l %%N in (1,1,!fake_count!) do echo   %%N. !fake_name%%N!
+echo.
+echo   0. Back (or press Enter)
 echo.
 
 set "replace_choice="
@@ -963,7 +1072,8 @@ if not defined source_file (
     goto replace_active_fakes_prompt
 )
 
-call :safe_file_operation replace-payload "!active_file!" "!source_file!"
+del /f /q "!active_file!" >nul 2>&1
+copy /y "!source_file!" "!active_file!" >nul
 if errorlevel 1 (
     echo Failed to replace the active fake file.
 ) else (
@@ -981,8 +1091,20 @@ goto replace_active_fakes_prompt
 :: IPSET SWITCH =======================
 :ipset_switch_status
 chcp 437 > nul
-set "IPsetStatus=none"
-for /f "delims=" %%M in ('call "%~f0" get_ipset_status') do set "IPsetStatus=%%M"
+
+set "listFile=%~dp0lists\ipset-all.txt"
+for /f %%i in ('type "%listFile%" 2^>nul ^| find /c /v ""') do set "lineCount=%%i"
+
+if !lineCount!==0 (
+    set "IPsetStatus=any"
+) else (
+    findstr /C:"203.0.113.113/32" "%listFile%" >nul
+    if !errorlevel!==0 (
+        set "IPsetStatus=none"
+    ) else (
+        set "IPsetStatus=loaded"
+    )
+)
 exit /b
 
 
@@ -1040,15 +1162,31 @@ cls
 set "listFile=%~dp0lists\ipset-all.txt"
 set "url=https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/ipset-service.txt"
 
+call :ipset_switch_status
+if /i not "!IPsetStatus!"=="loaded" (
+    call :PrintYellow "[WARNING] A successful update will reset the IPSet filter from '!IPsetStatus!' to 'loaded'."
+)
+
 echo Updating ipset-all...
 
-call :safe_file_operation update-ipset "%listFile%" "%url%"
-if errorlevel 1 (
-    call :PrintRed "IPSet update failed. The previous list was kept."
-    pause
-    goto menu
+if exist "%SystemRoot%\System32\curl.exe" (
+    curl --version | find "libcurl/7"
+    if !errorlevel!==0 (
+        curl --ssl-no-revoke -L -f -o "%listFile%" "%url%"
+    ) else (
+        curl --ssl-revoke-best-effort -L -f -o "%listFile%" "%url%"
+    )
+) else (
+    powershell -NoProfile -Command ^
+        "$url = '%url%';" ^
+        "$out = '%listFile%';" ^
+        "$dir = Split-Path -Parent $out;" ^
+        "if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null };" ^
+        "$res = Invoke-WebRequest -Uri $url -TimeoutSec 10 -UseBasicParsing;" ^
+        "if ($res.StatusCode -eq 200) { $res.Content | Out-File -FilePath $out -Encoding UTF8 } else { exit 1 }"
 )
-echo IPSet updated successfully. Previous list saved as ipset-all.update.backup.
+
+echo Finished
 
 pause
 goto menu
@@ -1223,187 +1361,3 @@ if "%extracted%"=="0" (
     exit
 )
 exit /b 0
-
-
-:: File changes run in one PowerShell process, with values passed as data through the environment.
-:safe_file_operation
-setlocal DisableDelayedExpansion
-set "ZAPRET_LEGACY_OPERATION=%~1"
-set "ZAPRET_LEGACY_TARGET=%~2"
-set "ZAPRET_LEGACY_SOURCE=%~3"
-set "ZAPRET_LEGACY_SCRIPT=%~f0"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$text = [IO.File]::ReadAllText($env:ZAPRET_LEGACY_SCRIPT); $match = [regex]::Match($text, '(?ms)^# BEGIN ZAPRET SAFE FILE OPERATIONS\r?\n(.*?)^# END ZAPRET SAFE FILE OPERATIONS'); if (-not $match.Success) { [Console]::Error.WriteLine('File operation helper is missing.'); exit 1 }; & ([scriptblock]::Create($match.Groups[1].Value))"
-set "operationResult=%errorlevel%"
-endlocal & exit /b %operationResult%
-
-# BEGIN ZAPRET SAFE FILE OPERATIONS
-$ErrorActionPreference = 'Stop'
-$distributionRoot = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($env:ZAPRET_LEGACY_SCRIPT))
-$maximumFileBytes = 16 * 1024 * 1024
-
-function Assert-ManagedFile {
-    param([string]$Root, [string]$Path)
-    $fullRoot = [IO.Path]::GetFullPath($Root).TrimEnd([IO.Path]::DirectorySeparatorChar)
-    $full = [IO.Path]::GetFullPath($Path)
-    if (-not $full.StartsWith($fullRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'File path is outside its managed directory.'
-    }
-    for ($current = $full; $current; $current = [IO.Path]::GetDirectoryName($current)) {
-        if (([IO.File]::Exists($current) -or [IO.Directory]::Exists($current)) -and
-            (([IO.File]::GetAttributes($current) -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-            throw 'Linked files and directories are not allowed.'
-        }
-    }
-    if ([IO.Directory]::Exists($full)) { throw 'Expected a file, found a directory.' }
-    return $full
-}
-
-function Commit-StagedFile {
-    param([string]$Stage, [string]$Target, [string]$Root)
-    $null = Assert-ManagedFile $Root $Stage
-    $null = Assert-ManagedFile $Root $Target
-    # Windows PowerShell 5.1 coerces $null to an empty string for this overload.
-    # NullString passes an actual null backup path to File.Replace.
-    if ([IO.File]::Exists($Target)) { [IO.File]::Replace($Stage, $Target, [NullString]::Value) }
-    else { [IO.File]::Move($Stage, $Target) }
-}
-
-function Copy-FileAtomically {
-    param([string]$Source, [string]$Target, [string]$Root, [switch]$OnlyIfMissing)
-    $null = Assert-ManagedFile $Root $Target
-    if ($OnlyIfMissing -and [IO.File]::Exists($Target)) { return }
-    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Target))
-    $null = Assert-ManagedFile $Root $Target
-    $stage = $Target + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
-    try {
-        [IO.File]::Copy($Source, $stage, $false)
-        if (([IO.FileInfo]$stage).Length -gt $maximumFileBytes) { throw 'File exceeds the 16 MiB limit.' }
-        if ($OnlyIfMissing) { [IO.File]::Move($stage, $Target) }
-        else { Commit-StagedFile $stage $Target $Root }
-    } finally {
-        if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
-    }
-}
-
-function Get-ZapretDataRoot {
-    return [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData), 'ZapretDesktop')
-}
-
-function Get-IpSetMode {
-    param([string]$Path)
-    if (-not [IO.File]::Exists($Path)) { return 'none' }
-    $entries = @([IO.File]::ReadAllLines($Path) | ForEach-Object {
-        ($_ -split '#', 2)[0].Trim().TrimStart([char]0xFEFF)
-    } | Where-Object { $_.Length -gt 0 })
-    if ($entries.Count -eq 0) { return 'any' }
-    if ($entries.Count -eq 1 -and $entries[0] -ceq '203.0.113.113/32') { return 'none' }
-    return 'loaded'
-}
-
-function Receive-IpSetDownload {
-    param([string]$Url, [string]$Destination)
-    $request = [Net.HttpWebRequest]::Create($Url)
-    $request.Timeout = 15000
-    $request.ReadWriteTimeout = 15000
-    $request.UserAgent = 'ZapretDesktop-Legacy/1.0'
-    $response = $request.GetResponse()
-    try {
-        if ([int]$response.StatusCode -ne 200 -or $response.ContentLength -gt $maximumFileBytes) {
-            throw 'IPSet download returned an invalid response or exceeded the size limit.'
-        }
-        $inputStream = $response.GetResponseStream()
-        try {
-            $outputStream = [IO.File]::Open($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try {
-                $buffer = New-Object byte[] 65536
-                $received = 0L
-                $timer = [Diagnostics.Stopwatch]::StartNew()
-                while (($count = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-                    $received += $count
-                    if ($received -gt $maximumFileBytes -or $timer.Elapsed.TotalSeconds -gt 60) {
-                        throw 'IPSet download exceeded its size or time limit.'
-                    }
-                    $outputStream.Write($buffer, 0, $count)
-                }
-                if ($response.ContentLength -ge 0 -and $received -ne $response.ContentLength) {
-                    throw 'IPSet download was incomplete.'
-                }
-            } finally { $outputStream.Dispose() }
-        } finally { $inputStream.Dispose() }
-    } finally { $response.Dispose() }
-}
-
-function Assert-ValidIpSet {
-    param([string]$Path)
-    if (([IO.FileInfo]$Path).Length -gt $maximumFileBytes) { throw 'IPSet exceeds the 16 MiB limit.' }
-    $encoding = New-Object Text.UTF8Encoding($false, $true)
-    $entries = 0
-    foreach ($line in [IO.File]::ReadAllLines($Path, $encoding)) {
-        $entry = ($line -split '#', 2)[0].Trim().TrimStart([char]0xFEFF)
-        if (-not $entry) { continue }
-        $parts = $entry.Split('/')
-        $address = $null
-        if ($parts.Length -gt 2 -or $parts[0] -notmatch '^[0-9a-fA-F:.]+$' -or
-            -not [Net.IPAddress]::TryParse($parts[0], [ref]$address)) { throw 'Downloaded IPSet contains an invalid IP address.' }
-        if ($parts.Length -eq 2) {
-            $prefix = 0
-            $maxPrefix = if ($address.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork) { 32 } else { 128 }
-            if ($parts[1] -notmatch '^\d+$' -or -not [int]::TryParse($parts[1], [ref]$prefix) -or $prefix -gt $maxPrefix) {
-                throw 'Downloaded IPSet contains an invalid prefix.'
-            }
-        }
-        $entries++
-    }
-    if ($entries -eq 0) { throw 'Downloaded IPSet contains no IP addresses.' }
-}
-
-# Execute the selected file operation. Tests replace only the downloader/data-root functions above.
-try {
-    $target = Assert-ManagedFile $distributionRoot $env:ZAPRET_LEGACY_TARGET
-    switch ($env:ZAPRET_LEGACY_OPERATION) {
-        'ipset-status' { Get-IpSetMode $target }
-        'update-ipset' {
-            $expected = [IO.Path]::Combine($distributionRoot, 'lists', 'ipset-all.txt')
-            if (-not $target.Equals($expected, [StringComparison]::OrdinalIgnoreCase)) { throw 'Unknown IPSet target.' }
-            $stage = $target + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
-            try {
-                Receive-IpSetDownload $env:ZAPRET_LEGACY_SOURCE $stage
-                Assert-ValidIpSet $stage
-                if ([IO.File]::Exists($target)) {
-                    Copy-FileAtomically $target ([IO.Path]::Combine([IO.Path]::GetDirectoryName($target), 'ipset-all.update.backup')) $distributionRoot
-                }
-                Commit-StagedFile $stage $target $distributionRoot
-            } finally {
-                if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
-            }
-        }
-        'replace-payload' {
-            $bin = [IO.Path]::Combine($distributionRoot, 'bin')
-            $name = [IO.Path]::GetFileName($target)
-            if ([IO.Path]::GetDirectoryName($target) -ne $bin -or $name -notin @('ACTIVE_DISCORD_UDP.bin', 'ACTIVE_GAME_UDP.bin')) {
-                throw 'Unknown active payload.'
-            }
-            $source = Assert-ManagedFile $distributionRoot $env:ZAPRET_LEGACY_SOURCE
-            if ([IO.Path]::GetDirectoryName($source) -ne $bin -or [IO.Path]::GetExtension($source) -ne '.bin' -or
-                [IO.Path]::GetFileName($source).StartsWith('ACTIVE_', [StringComparison]::OrdinalIgnoreCase) -or
-                -not [IO.File]::Exists($source) -or ([IO.FileInfo]$source).Length -gt $maximumFileBytes) {
-                throw 'Unknown source payload or file too large.'
-            }
-            if ([IO.File]::Exists($target)) {
-                $dataRoot = Get-ZapretDataRoot
-                $sha256 = [Security.Cryptography.SHA256]::Create()
-                try { $identity = ([BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($distributionRoot.ToUpperInvariant())))).Replace('-', '') }
-                finally { $sha256.Dispose() }
-                $original = [IO.Path]::Combine($dataRoot, 'payload-originals', $identity, $name)
-                Copy-FileAtomically $target $original $dataRoot -OnlyIfMissing
-            }
-            Copy-FileAtomically $source $target $distributionRoot
-        }
-        default { throw 'Unknown file operation.' }
-    }
-    exit 0
-} catch {
-    [Console]::Error.WriteLine('[ERROR] ' + $_.Exception.Message)
-    exit 1
-}
-# END ZAPRET SAFE FILE OPERATIONS

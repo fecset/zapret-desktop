@@ -130,6 +130,7 @@ public sealed class TelegramProxyServer : ITelegramProxy
     {
         string? route = null; var routeCounted = false; ClientHello? hello = null; var phase = "чтение MTProto init";
         var secret = Convert.FromHexString(options.Secret);
+        var clientClosedDuringDial = false;
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         using (client)
         try
@@ -141,7 +142,14 @@ public sealed class TelegramProxyServer : ITelegramProxy
             hello = ObfuscatedTransport.Parse(handshake, secret); var relay = ObfuscatedTransport.RelayInit(hello);
             using var crypto = new CryptoContext(hello, secret, relay);
             phase = "подключение upstream";
-            await using var remote = await connector.ConnectAsync(hello, options, session.Token).ConfigureAwait(false);
+            IUpstream connectedRemote;
+            using (var dialCts = CancellationTokenSource.CreateLinkedTokenSource(session.Token))
+            {
+                var watchClient = WatchClientDisconnectAsync(client.Client, dialCts, () => Volatile.Write(ref clientClosedDuringDial, true));
+                try { connectedRemote = await connector.ConnectAsync(hello, options, dialCts.Token).ConfigureAwait(false); }
+                finally { dialCts.Cancel(); await watchClient.ConfigureAwait(false); }
+            }
+            await using var remote = connectedRemote;
             route = remote.Route; phase = "отправка relay init";
             if (!remote.Plaintext) await remote.SendAsync(relay, session.Token).ConfigureAwait(false);
              routes.AddOrUpdate(route, 1, (_, count) => count + 1); routeCounted = true; Changed?.Invoke();
@@ -182,7 +190,7 @@ public sealed class TelegramProxyServer : ITelegramProxy
             }
             await DuplexRelay.RunAsync(DirectionAsync(Upload, "отправка в Telegram"), DirectionAsync(Download, "приём от Telegram"), session).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (session.IsCancellationRequested || stopping.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (Volatile.Read(ref clientClosedDuringDial) || session.IsCancellationRequested || stopping.IsCancellationRequested) { }
         catch (EndOfStreamException) { /* A partial init/packet closes this client only. */ }
         catch (Exception ex)
         {
@@ -214,6 +222,24 @@ public sealed class TelegramProxyServer : ITelegramProxy
             if (routeCounted && route is not null) routes.AddOrUpdate(route, 0, (_, count) => Math.Max(0, count - 1));
             Interlocked.Decrement(ref active); Changed?.Invoke();
         }
+    }
+    private static async Task WatchClientDisconnectAsync(Socket socket, CancellationTokenSource dialCts, Action onDisconnect)
+    {
+        try
+        {
+            while (!dialCts.IsCancellationRequested)
+            {
+                await Task.Delay(150, dialCts.Token).ConfigureAwait(false);
+                if (IsDisconnected(socket)) { onDisconnect(); dialCts.Cancel(); return; }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+    private static bool IsDisconnected(Socket socket)
+    {
+        try { return socket.Poll(0, SelectMode.SelectError) || (socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0); }
+        catch (ObjectDisposedException) { return true; }
+        catch (SocketException) { return true; }
     }
     private void RecordConnectionIssue(string detail, bool rejected)
     {

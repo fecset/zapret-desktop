@@ -1,5 +1,4 @@
 $hasErrors = $false
-$script:TestExitCode = 0
 
 $rootDir = Split-Path $PSScriptRoot
 $listsDir = Join-Path $rootDir "lists"
@@ -10,19 +9,17 @@ if (-not (Test-Path $resultsDir)) { New-Item -ItemType Directory -Path $resultsD
 # Define functions early
 function Get-IpsetStatus {
     $listFile = Join-Path $listsDir "ipset-all.txt"
-    if (-not (Test-Path -LiteralPath $listFile)) { return "none" }
-    $entries = @([IO.File]::ReadAllLines($listFile) | ForEach-Object {
-        ($_ -split '#', 2)[0].Trim().TrimStart([char]0xFEFF)
-    } | Where-Object { $_.Length -gt 0 })
-    if ($entries.Count -eq 0) { return "any" }
-    if ($entries.Count -eq 1 -and $entries[0] -ceq '203.0.113.113/32') { return "none" }
+    if (-not (Test-Path $listFile)) { return "none" }
+    $raw = [IO.File]::ReadAllText($listFile)
+    if ([string]::IsNullOrWhiteSpace($raw)) { return "any" }
+    if ($raw -match '203\.0\.113\.113/32') { return "none" }
     return "loaded"
 }
 
 function Wait-WinwsReady {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.ElapsedMilliseconds -lt 5000) {
-        if (Get-Process -Name "winws" -ErrorAction SilentlyContinue) {
+        if (Get-Process -Name "winws2" -ErrorAction SilentlyContinue) {
             Start-Sleep -Milliseconds 300
             return $true
         }
@@ -35,26 +32,20 @@ function Set-IpsetMode {
     param([string]$mode)
     $listFile = Join-Path $listsDir "ipset-all.txt"
     $backupFile = Join-Path $listsDir "ipset-all.test-backup.txt"
-    $flagFile = Join-Path $rootDir "ipset_switched.flag"
     if ($mode -eq "any") {
-        if (Test-Path -LiteralPath $flagFile) { throw "Restore the previous IPSet backup before starting another test." }
-        if (Test-Path -LiteralPath $listFile) {
-            Copy-Item -LiteralPath $listFile -Destination $backupFile -Force -ErrorAction Stop
+        # Always backup current file (even if none)
+        if (Test-Path $listFile) {
+            Copy-Item $listFile $backupFile -Force
         } else {
-            [IO.File]::WriteAllText($backupFile, '')
+            # If none, create empty backup
+            "" | Out-File $backupFile -Encoding UTF8
         }
-        # Record a completed backup before changing the live list.
-        [IO.File]::WriteAllText($flagFile, '')
-        "" | Out-File -LiteralPath $listFile -Encoding UTF8 -ErrorAction Stop
+        # Make file empty
+        "" | Out-File $listFile -Encoding UTF8
     } elseif ($mode -eq "restore") {
-        if (-not (Test-Path -LiteralPath $flagFile)) { return }
-        if (-not (Test-Path -LiteralPath $backupFile)) {
-            throw "Unable to restore IPSet: the test backup is missing."
+        if (Test-Path $backupFile) {
+            Move-Item $backupFile $listFile -Force
         }
-        Copy-Item -LiteralPath $backupFile -Destination $listFile -Force -ErrorAction Stop
-        # Keep the backup until both restoration and marker removal succeed.
-        Remove-Item -LiteralPath $flagFile -Force -ErrorAction Stop
-        Remove-Item -LiteralPath $backupFile -Force -ErrorAction Stop
     }
 }
 
@@ -73,22 +64,14 @@ function Wait-AnyKey {
     }
 }
 
-function Report-TestFailure {
-    param($Failure)
-    $script:TestExitCode = 1
-    $message = if ($Failure -is [System.Management.Automation.ErrorRecord]) { $Failure.Exception.Message } else { [string]$Failure }
-    Write-Host ("[ERROR] " + $message) -ForegroundColor Red
-    [Console]::Error.WriteLine($message)
-}
-
 trap {
-    Report-TestFailure $_
-    try {
-        $flag = Join-Path $rootDir 'ipset_switched.flag'
-        if (Test-Path -LiteralPath $flag) { Set-IpsetMode -mode 'restore' }
-    } catch { Report-TestFailure $_ }
+    Write-Host "[ERROR] Script interrupted. Restoring ipset..." -ForegroundColor Red
+    if ($originalIpsetStatus -and $originalIpsetStatus -ne "any") {
+        Set-IpsetMode -mode "restore"
+    }
+    Remove-Item -Path $ipsetFlagFile -ErrorAction SilentlyContinue
     Wait-AnyKey
-    exit 1
+    break
 }
 
 function New-OrderedDict { New-Object System.Collections.Specialized.OrderedDictionary }
@@ -121,24 +104,18 @@ function Convert-Target {
 }
 
 # DPI checker defaults (override via MONITOR_* env vars like in monitor.ps1)
-function Get-TestPositiveInteger {
-    param([string]$Name, [int]$Default, [int]$Maximum)
-    $value = [Environment]::GetEnvironmentVariable($Name)
-    if ([string]::IsNullOrWhiteSpace($value)) { return $Default }
-    $parsed = 0
-    if (-not [int]::TryParse($value, [ref]$parsed) -or $parsed -lt 1 -or $parsed -gt $Maximum) {
-        throw "$Name must be an integer from 1 to $Maximum."
-    }
-    return $parsed
-}
-
+$dpiTimeoutSeconds = 5
+$dpiRangeBytes = 65536
 $defaultMaxParallel = [Math]::Min(16, [Math]::Max(8, [Environment]::ProcessorCount * 2))
+$dpiMaxParallel = $defaultMaxParallel
 $dpiCustomHost = $env:MONITOR_HOST
-$dpiTimeoutSeconds = Get-TestPositiveInteger 'MONITOR_TIMEOUT' 5 300
-$dpiRangeBytes = Get-TestPositiveInteger 'MONITOR_RANGE' 65536 16777216
-$dpiMaxParallel = Get-TestPositiveInteger 'MONITOR_MAX_PARALLEL' $defaultMaxParallel 64
-$standardCurlTimeout = Get-TestPositiveInteger 'TEST_CURL_TIMEOUT' 4 300
-$standardMaxParallel = Get-TestPositiveInteger 'TEST_MAX_PARALLEL' $defaultMaxParallel 64
+if ($env:MONITOR_TIMEOUT) { [int]$dpiTimeoutSeconds = $env:MONITOR_TIMEOUT }
+if ($env:MONITOR_RANGE) { [int]$dpiRangeBytes = $env:MONITOR_RANGE }
+if ($env:MONITOR_MAX_PARALLEL) { [int]$dpiMaxParallel = $env:MONITOR_MAX_PARALLEL }
+$standardCurlTimeout = 4
+$standardMaxParallel = $defaultMaxParallel
+if ($env:TEST_CURL_TIMEOUT) { [int]$standardCurlTimeout = $env:TEST_CURL_TIMEOUT }
+if ($env:TEST_MAX_PARALLEL) { [int]$standardMaxParallel = $env:TEST_MAX_PARALLEL }
 
 function Get-DpiSuite {
     # Suite sourced from https://github.com/hyperion-cs/dpi-checkers (Apache-2.0 license)
@@ -215,6 +192,7 @@ function Invoke-DpiSuite {
 
         foreach ($test in $tests) {
             $curlArgs = @(
+                "-q", "--noproxy", "*",
                 "--range", $rangeSpec,
                 "-m", $TimeoutSeconds,
                 "--connect-timeout", ([Math]::Min(3, $TimeoutSeconds)),
@@ -393,9 +371,10 @@ if (-not (Get-Command "curl.exe" -ErrorAction SilentlyContinue)) {
 
 # Check for leftover ipset flag from previous interrupted run
 $ipsetFlagFile = Join-Path $rootDir "ipset_switched.flag"
-if (Test-Path -LiteralPath $ipsetFlagFile) {
+if (Test-Path $ipsetFlagFile) {
     Write-Host "[INFO] Detected leftover ipset switch flag. Restoring ipset..." -ForegroundColor Yellow
     Set-IpsetMode -mode "restore"
+    Remove-Item -Path $ipsetFlagFile -ErrorAction SilentlyContinue
 }
 
 # Get original ipset status early
@@ -550,7 +529,7 @@ if ($mode -eq 'select') {
 }
 
 if ($testType -eq 'dpi') {
-    $dpiTargets = Build-DpiTargets -CustomHost $dpiCustomHost
+    $dpiTargets = @(Build-DpiTargets -CustomHost $dpiCustomHost)
 }
 
 # Load targets once for standard mode
@@ -607,15 +586,15 @@ if (-not $batFiles -or $batFiles.Count -eq 0) {
     exit 1
 }
 
-# Stop winws
+# Stop winws/winws2
 function Stop-Zapret {
-    Get-Process -Name "winws" -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process -Name "winws", "winws2" -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
-# Capture/restore running winws instances to return user ipset/config
+# Capture/restore running winws2 instances to return user ipset/config
 function Get-WinwsSnapshot {
     try {
-        return Get-CimInstance Win32_Process -Filter "Name='winws.exe'" |
+        return Get-CimInstance Win32_Process -Filter "Name='winws2.exe'" |
             Select-Object ProcessId, CommandLine, ExecutablePath
     } catch {
         return @()
@@ -630,7 +609,7 @@ function Restore-WinwsSnapshot {
     $current = @()
     try { $current = (Get-WinwsSnapshot).CommandLine } catch { $current = @() }
 
-    Write-Host "[INFO] Restoring previously running winws instances..." -ForegroundColor DarkGray
+    Write-Host "[INFO] Restoring previously running winws2 instances..." -ForegroundColor DarkGray
     foreach ($p in $snapshot) {
         if (-not $p.ExecutablePath) { continue }
 
@@ -643,25 +622,73 @@ function Restore-WinwsSnapshot {
         # A quoted token is unambiguous; an unquoted one may contain spaces, so
         # fall back to the known executable path before guessing at whitespace.
         $processArgs = $null
-        if ($p.CommandLine -match '^\s*"[^"]*"\s*(.*)$') {
+        if ($p.CommandLine -match '(?s)^\s*"[^"]*"\s*(.*)$') {
             $processArgs = $matches[1].Trim()
         } elseif ($p.CommandLine -and $p.CommandLine.StartsWith($exe, [StringComparison]::OrdinalIgnoreCase)) {
             $processArgs = $p.CommandLine.Substring($exe.Length).Trim()
-        } elseif ($p.CommandLine -match '^\s*\S+\s*(.*)$') {
+        } elseif ($p.CommandLine -match '(?s)^\s*\S+\s*(.*)$') {
             $processArgs = $matches[1].Trim()
         }
 
         if (-not $processArgs) {
-            Write-Host "[WARN] Could not read arguments of previous winws instance ($exe); skipping restore." -ForegroundColor Yellow
+            Write-Host "[WARN] Could not read arguments of previous winws2 instance ($exe); skipping restore." -ForegroundColor Yellow
             continue
         }
 
         try {
             Start-Process -FilePath $exe -ArgumentList $processArgs -WorkingDirectory (Split-Path $exe -Parent) -WindowStyle Minimized | Out-Null
         } catch {
-            Write-Host "[WARN] Failed to restore previous winws instance ($exe): $_" -ForegroundColor Yellow
+            Write-Host "[WARN] Failed to restore previous winws2 instance ($exe): $_" -ForegroundColor Yellow
         }
     }
+}
+
+function Get-TestReportHeader {
+    param(
+        [string]$ServiceFile,
+        [DateTimeOffset]$StartedAt,
+        [string]$TestType,
+        [string]$IpsetStatus,
+        [int]$TestedConfigCount,
+        [int]$SelectedConfigCount,
+        [int]$TargetCount
+    )
+
+    $zapretVersion = "unknown"
+    try {
+        $versionMatch = Select-String -LiteralPath $ServiceFile -Pattern '^\s*@?set\s+"LOCAL_VERSION=([^"\s]+)"\s*$' -ErrorAction Stop |
+            Select-Object -First 1
+        if ($versionMatch) { $zapretVersion = $versionMatch.Matches[0].Groups[1].Value }
+    } catch { }
+
+    $windows = "unknown"
+    try {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem -Property Caption, BuildNumber -OperationTimeoutSec 5 -ErrorAction Stop
+        if ($os.Caption) {
+            $windows = $os.Caption.Trim()
+            if ($os.BuildNumber) { $windows += " (build $($os.BuildNumber))" }
+        }
+    } catch { }
+
+    $curlVersion = "unknown"
+    try {
+        $curlVersionOutput = @(& curl.exe --version 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $curlVersionOutput.Count -gt 0 -and $curlVersionOutput[0] -match '^curl\s+(.+)$') {
+            $curlVersion = $Matches[1].Trim()
+        }
+    } catch { }
+
+    "=== ZAPRET TEST REPORT ==="
+    "Zapret     : $zapretVersion"
+    "Started    : $($StartedAt.ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture))"
+    "Test type  : $TestType"
+    "IPSet      : $IpsetStatus"
+    "Configs    : $TestedConfigCount of $SelectedConfigCount tested"
+    "Targets    : $TargetCount per config"
+    "Windows    : $windows"
+    "PowerShell : $($PSVersionTable.PSVersion)"
+    "curl       : $curlVersion"
+    ""
 }
 
 $env:NO_UPDATE_CHECK = "1"
@@ -675,13 +702,19 @@ Write-Host "                 Total configs: $($batFiles.Count.ToString().PadLeft
 Write-Host "============================================================" -ForegroundColor Cyan
 
 try {
-    # Save original ipset status and switch to 'any' for accurate DPI tests
+    # IPSet setup
     if (($originalIpsetStatus -ne "any") -and ($testType -eq 'dpi')) {
         Write-Host "[WARNING] Ipset is in '$originalIpsetStatus' mode. Switching to 'any' for accurate DPI tests..." -ForegroundColor Yellow
         Set-IpsetMode -mode "any"
+        "" | Out-File -FilePath $ipsetFlagFile -Encoding UTF8
     }
+    $testIpsetStatus = "unknown"
+    try { $testIpsetStatus = Get-IpsetStatus } catch { }
+    $testStartedAt = [DateTimeOffset]::Now
+
     Write-Host "[WARNING] Tests may take several minutes to complete. Please wait..." -ForegroundColor Yellow
 
+    $failedConfigs = @()
     $configNum = 0
     foreach ($file in $batFiles) {
     $configNum++
@@ -698,9 +731,10 @@ try {
     $proc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$($file.FullName)`"" -WorkingDirectory $targetDir -PassThru -WindowStyle Minimized
     
     # Wait init
-    if (-not (Wait-WinwsReady)) {
-        Write-Host "  > Strategy failed to start (winws process not found). Skipping..." -ForegroundColor Red
-        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+    if (-not $proc -or -not (Wait-WinwsReady)) {
+        $failedConfigs += $file.Name
+        Write-Host "  > Strategy failed to start (winws2 process not found). Skipping..." -ForegroundColor Red
+        if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
         continue
     }
     
@@ -724,7 +758,7 @@ try {
                     @{ Label = "TLS1.3"; Args = @("--tlsv1.3", "--tls-max", "1.3") }
                 )
 
-                $baseArgs = @("-I", "-s", "-m", $curlTimeoutSeconds, "--connect-timeout", ([Math]::Min(2, $curlTimeoutSeconds)), "-o", "NUL", "-w", "%{http_code}", "--show-error")
+                $baseArgs = @("-q", "--noproxy", "*", "-I", "-s", "-m", $curlTimeoutSeconds, "--connect-timeout", ([Math]::Min(2, $curlTimeoutSeconds)), "-o", "NUL", "-w", "%{http_code}", "--show-error")
                 foreach ($test in $tests) {
                     try {
                         $curlArgs = $baseArgs + $test.Args
@@ -916,10 +950,16 @@ try {
         }
     }
 
+    $configsInTestOrder = foreach ($res in $globalResults) {
+        if ($analytics.ContainsKey($res.Config)) {
+            $res.Config
+        }
+    }
+
     Write-Host ""
     Write-Host "=== ANALYTICS ===" -ForegroundColor Cyan
     $maxConfigLen = ($analytics.Keys | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
-    foreach ($config in $analytics.Keys) {
+    foreach ($config in $configsInTestOrder) {
         $a = $analytics[$config]
         $configPadded = $config.PadRight($maxConfigLen)
         if ($a.ContainsKey('PingOK')) {
@@ -955,13 +995,30 @@ try {
         }
     }
     Write-Host ""
-    Write-Host "Best config: $bestConfig" -ForegroundColor Green
+    Write-Host "Best strategy: $bestConfig" -ForegroundColor Green
     Write-Host ""
 
-    # Save to file
+    # Test report
     $dateStr = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
     $resultFile = Join-Path $resultsDir "test_results_$dateStr.txt"
     $resultLines = New-Object System.Collections.Generic.List[string]
+    $targetCount = if ($testType -eq "dpi") { $dpiTargets.Count } else { $targetList.Count }
+    $testedConfigCount = @($globalResults | Where-Object { $_.Results }).Count
+    $reportHeader = Get-TestReportHeader -ServiceFile (Join-Path $rootDir "service.bat") -StartedAt $testStartedAt `
+        -TestType $testType -IpsetStatus $testIpsetStatus -TestedConfigCount $testedConfigCount `
+        -SelectedConfigCount $batFiles.Count -TargetCount $targetCount
+    $resultLines.AddRange([string[]]$reportHeader)
+
+    if ($failedConfigs.Count -gt 0) {
+        [void]$resultLines.Add("=== STRATEGIES THAT FAILED TO START ===")
+        $resultLines.AddRange([string[]]$failedConfigs)
+        [void]$resultLines.Add("")
+    }
+
+    $maxHttpLen = [int]($globalResults | Where-Object { $_.Type -eq 'standard' } |
+        ForEach-Object { $_.Results } | ForEach-Object { ($_.HttpTokens -join ' ').Length } |
+        Measure-Object -Maximum).Maximum
+
     foreach ($res in $globalResults) {
         $config = $res.Config
         $type = $res.Type
@@ -969,8 +1026,8 @@ try {
         [void]$resultLines.Add("Config: $config (Type: $type)")
         if ($type -eq 'standard') {
             foreach ($targetRes in $results) {
-                $name = $targetRes.Name
-                $http = $targetRes.HttpTokens -join ' '
+                $name = $targetRes.Name.PadRight($maxNameLen)
+                $http = ($targetRes.HttpTokens -join ' ').PadRight($maxHttpLen)
                 $ping = $targetRes.PingResult
                 [void]$resultLines.Add("  $name : $http | Ping: $ping")
             }
@@ -1001,7 +1058,7 @@ try {
     # Add analytics
     [void]$resultLines.Add("=== ANALYTICS ===")
     $maxConfigLen = ($analytics.Keys | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
-    foreach ($config in $analytics.Keys) {
+    foreach ($config in $configsInTestOrder) {
         $a = $analytics[$config]
         $configPadded = $config.PadRight($maxConfigLen)
         if ($a.ContainsKey('PingOK')) {
@@ -1020,26 +1077,21 @@ try {
     Write-Host "Results saved to $resultFile" -ForegroundColor Green
 
 } catch {
-    Report-TestFailure $_
-} finally {
-    # Restore files before restarting a previous process so it reads the original IPSet.
-    $engineStopped = $false
-    $ipsetRestored = $false
-    try { Stop-Zapret; $engineStopped = $true } catch { Report-TestFailure $_ }
-    try {
-        if (Test-Path -LiteralPath $ipsetFlagFile) {
-            Write-Host "[INFO] Restoring original ipset mode..." -ForegroundColor DarkGray
-            Set-IpsetMode -mode "restore"
-        }
-        $ipsetRestored = $true
-    } catch { Report-TestFailure $_ }
-    if ($engineStopped -and $ipsetRestored) {
-        try { Restore-WinwsSnapshot -snapshot $originalWinws } catch { Report-TestFailure $_ }
-    } else {
-        Write-Host '[WARNING] Previous processes were not restarted because cleanup failed.' -ForegroundColor Yellow
+    Write-Host "[ERROR] An error occurred during tests. Restoring ipset..." -ForegroundColor Red
+    if ($originalIpsetStatus -and $originalIpsetStatus -ne "any") {
+        Set-IpsetMode -mode "restore"
     }
+    Remove-Item -Path $ipsetFlagFile -ErrorAction SilentlyContinue
+} finally {
+    Stop-Zapret
+    Restore-WinwsSnapshot -snapshot $originalWinws
+    if ($originalIpsetStatus -ne "any") {
+        Write-Host "[INFO] Restoring original ipset mode..." -ForegroundColor DarkGray
+        Set-IpsetMode -mode "restore"
+    }
+    Remove-Item -Path $ipsetFlagFile -ErrorAction SilentlyContinue
 }
 
     Wait-AnyKey
-    exit $script:TestExitCode
+    exit
 }

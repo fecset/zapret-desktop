@@ -140,7 +140,7 @@ public class IntegrationTests
     [Fact]
     public void DetectsLocalVersion()
     {
-        Assert.Equal("1.10.4", new ZapretDistribution(Root).Version);
+        Assert.Equal("2.0.0", new ZapretDistribution(Root).Version);
     }
 
     [Fact]

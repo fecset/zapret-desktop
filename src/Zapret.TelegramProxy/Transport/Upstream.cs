@@ -1,6 +1,8 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Cryptography.X509Certificates;
 namespace Zapret.TelegramProxy.Transport;
 
 internal interface IUpstream : IAsyncDisposable
@@ -15,7 +17,8 @@ internal sealed class WebSocketUpstream(ClientWebSocket socket, HttpMessageInvok
     private int messageBytes;
     public string Route => route;
     public bool Plaintext => false;
-    public static async Task<IUpstream> ConnectAsync(string host, string? ip, string path, string route, int maximum, CancellationToken ct, SocketsHttpHandler? trustedHandler = null)
+    public static async Task<IUpstream> ConnectAsync(string host, string? ip, string path, string route, int maximum, CancellationToken ct,
+        SocketsHttpHandler? trustedHandler = null, bool secure = true, int port = 443, string? sni = null)
     {
         var handler = trustedHandler ?? new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false };
         if (ip is not null) handler.ConnectCallback = async (context, token) =>
@@ -24,11 +27,22 @@ internal sealed class WebSocketUpstream(ClientWebSocket socket, HttpMessageInvok
             try { await socket.ConnectAsync(IPAddress.Parse(ip), context.DnsEndPoint.Port, token).ConfigureAwait(false); return new NetworkStream(socket, true); }
             catch { socket.Dispose(); throw; }
         };
+        if (secure && sni is not null)
+        {
+            var expectedHost = host.Contains(':') ? host[..host.IndexOf(':')] : host;
+            handler.SslOptions.TargetHost = sni;
+            handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+                errors == SslPolicyErrors.None ||
+                (errors == SslPolicyErrors.RemoteCertificateNameMismatch &&
+                 certificate is X509Certificate2 x509 && x509.MatchesHostname(expectedHost));
+        }
         var invoker = new HttpMessageInvoker(handler);
         var ws = new ClientWebSocket(); ws.Options.AddSubProtocol("binary");
         try
         {
-            await ws.ConnectAsync(new Uri($"wss://{host}{path}"), invoker, ct).ConfigureAwait(false);
+            // host may already carry a test port; keep it, otherwise use the requested one.
+            var authority = host.Contains(':') ? host : $"{host}:{port}";
+            await ws.ConnectAsync(new Uri($"{(secure ? "wss" : "ws")}://{authority}{path}"), invoker, ct).ConfigureAwait(false);
             return new WebSocketUpstream(ws, invoker, route, maximum);
         }
         catch { ws.Dispose(); invoker.Dispose(); throw; }

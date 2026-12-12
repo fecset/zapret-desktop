@@ -92,10 +92,37 @@ public sealed class ConnectionIssueTests
         await ServerTests.WaitFor(server,s => s.ActiveConnections == 0);
         Assert.Equal(3,events.Count); Assert.Equal(6,server.Snapshot.RejectedConnections);
     }
+    [Fact]
+    public async Task ClosingLocalClientDuringUpstreamDialCancelsAttemptWithoutWarning()
+    {
+        var options = ServerTests.Options();
+        var events = new ConcurrentQueue<TelegramProxyDiagnostic>();
+        var dialStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dialCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new TelegramProxyServer(() => new HangingConnector(dialStarted, dialCancelled));
+        server.Diagnostic += events.Enqueue;
+        await server.StartAsync(options, TestContext.Current.CancellationToken);
+        var client = await ConnectAsync(options);
+        await dialStarted.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+        client.Dispose();
+        await dialCancelled.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+        await ServerTests.WaitFor(server, s => s.ActiveConnections == 0);
+        Assert.Empty(events); Assert.Equal(0, server.Snapshot.ConnectionErrors);
+    }
     private static async Task<TcpClient> ConnectAsync(TelegramProxyOptions options)
     {
         var client = new TcpClient(); await client.ConnectAsync(IPAddress.Loopback,options.Port,TestContext.Current.CancellationToken);
         await client.GetStream().WriteAsync(ProtocolTests.ClientInit(-4,ObfuscatedTransport.Padded,Convert.FromHexString(options.Secret)),TestContext.Current.CancellationToken); return client;
+    }
+    private sealed class HangingConnector(TaskCompletionSource started, TaskCompletionSource cancelled) : IUpstreamConnector
+    {
+        public async Task<IUpstream> ConnectAsync(ClientHello hello, TelegramProxyOptions options, CancellationToken ct)
+        {
+            started.TrySetResult();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); throw new InvalidOperationException(); }
+            catch (OperationCanceledException) { cancelled.TrySetResult(); throw; }
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
     private sealed class Connector(Func<IUpstream> factory) : IUpstreamConnector
     {

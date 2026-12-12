@@ -63,7 +63,8 @@ try {
     foreach ($trackedPath in $trackedFiles) {
         $relative = $trackedPath.Substring('zapret/'.Length).Replace('\', '/')
         $runtime = $relative -match '^(?:service\.bat|general[^/]*\.bat)$' -or
-            ($relative -eq 'bin/winws.exe' -or $relative -match '^bin/[^/]+\.(?:dll|sys|bin)$') -or
+            ($relative -in @('bin/winws2.exe', 'bin/winws.exe') -or $relative -match '^bin/[^/]+\.(?:dll|sys|bin)$') -or
+            $relative -match '^lua/[^/]+\.lua$' -or
             $relative -match '^lists/(?:list-general|list-google|list-exclude|ipset-all|ipset-exclude)(?:-user)?\.txt$' -or
             $relative -in @('utils/test zapret.ps1', 'utils/targets.txt', '.service/version.txt')
         if (-not $runtime -or $relative -eq 'bin/TgWsProxy_windows.exe') { continue }
@@ -95,12 +96,18 @@ try {
         'licenses/DotNet-LICENSE.txt', 'licenses/Runtime-NOTICES.txt', 'licenses/Inter-OFL.txt', 'licenses/JetBrainsMono-OFL.txt', 'licenses/FluentIcons-LICENSE.txt',
         'licenses/Cygwin-NEWLIB-NOTICES.txt', 'licenses/Winws-NOTICES.txt',
         'licenses/Cygwin-LICENSE.txt', 'licenses/LGPL-3.0.txt', 'licenses/GPL-3.0.txt',
-        'zapret/service.bat', 'zapret/bin/winws.exe', 'zapret/bin/cygwin1.dll', 'zapret/bin/WinDivert.dll', 'zapret/bin/WinDivert64.sys',
+        'zapret/service.bat', 'zapret/bin/cygwin1.dll', 'zapret/bin/WinDivert.dll', 'zapret/bin/WinDivert64.sys',
         'zapret/lists/list-general.txt', 'zapret/utils/test zapret.ps1')) {
         $path = Join-Path $publishRoot $required
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
             throw "Release package is missing $required."
         }
+    }
+    $hasWinws2 = (Test-Path -LiteralPath (Join-Path $publishRoot 'zapret/bin/winws2.exe') -PathType Leaf) -and (Get-Item -LiteralPath (Join-Path $publishRoot 'zapret/bin/winws2.exe')).Length -gt 0
+    $hasWinws = (Test-Path -LiteralPath (Join-Path $publishRoot 'zapret/bin/winws.exe') -PathType Leaf) -and (Get-Item -LiteralPath (Join-Path $publishRoot 'zapret/bin/winws.exe')).Length -gt 0
+    if (-not $hasWinws2 -and -not $hasWinws) { throw 'Release package is missing zapret/bin/winws2.exe or zapret/bin/winws.exe.' }
+    if ($hasWinws2 -and @(Get-ChildItem -LiteralPath (Join-Path $distributionTarget 'lua') -Filter '*.lua' -File -ErrorAction SilentlyContinue).Count -eq 0) {
+        throw 'Release package with winws2.exe is missing zapret/lua/*.lua scripts.'
     }
     if (@(Get-ChildItem -LiteralPath $distributionTarget -Filter 'general*.bat' -File).Count -eq 0) { throw 'No zapret strategies were packaged.' }
     foreach ($unwanted in Get-ChildItem -LiteralPath $publishRoot -File -Recurse -Force) {
@@ -128,7 +135,7 @@ try {
     try {
         $entryNames = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
         if ($entryNames.Count -lt 10 -or -not ($entryNames -contains 'Zapret.Desktop.exe') -or
-            -not ($entryNames -contains 'zapret/bin/winws.exe')) { throw 'Release ZIP verification failed.' }
+            (-not ($entryNames -contains 'zapret/bin/winws2.exe') -and -not ($entryNames -contains 'zapret/bin/winws.exe'))) { throw 'Release ZIP verification failed.' }
     }
     finally { $archive.Dispose() }
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
