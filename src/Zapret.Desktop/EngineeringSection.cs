@@ -1,20 +1,69 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Metadata;
 
 namespace Zapret.Desktop;
 
 /// <summary>Shared section frame, including the registration marks used throughout the application.</summary>
-internal sealed class EngineeringSection : Border
+public sealed class EngineeringSection : Border
 {
-    public IBrush NodeBrush { get; init; } = Brushes.Gray;
+    public static readonly StyledProperty<IBrush?> NodeBrushProperty =
+        AvaloniaProperty.Register<EngineeringSection, IBrush?>(nameof(NodeBrush), Brushes.Gray);
 
-    public EngineeringSection(Control content, Thickness padding)
+    public static readonly StyledProperty<Control?> SectionContentProperty =
+        AvaloniaProperty.Register<EngineeringSection, Control?>(nameof(SectionContent));
+
+    public static readonly StyledProperty<Thickness> SectionPaddingProperty =
+        AvaloniaProperty.Register<EngineeringSection, Thickness>(nameof(SectionPadding), new Thickness(EngineeringTheme.SectionPadding));
+
+    private readonly Border innerBorder;
+    private readonly RegistrationMarks marks;
+
+    public IBrush? NodeBrush
     {
+        get => GetValue(NodeBrushProperty);
+        set => SetValue(NodeBrushProperty, value);
+    }
+
+    [Content]
+    public Control? SectionContent
+    {
+        get => GetValue(SectionContentProperty);
+        set => SetValue(SectionContentProperty, value);
+    }
+
+    public Thickness SectionPadding
+    {
+        get => GetValue(SectionPaddingProperty);
+        set => SetValue(SectionPaddingProperty, value);
+    }
+
+    public EngineeringSection()
+    {
+        innerBorder = new Border { Padding = SectionPadding };
+        marks = new RegistrationMarks(this) { IsHitTestVisible = false };
         var grid = new Grid();
-        grid.Children.Add(new Border { Child = content, Padding = padding });
-        grid.Children.Add(new RegistrationMarks(this) { IsHitTestVisible = false });
+        grid.Children.Add(innerBorder);
+        grid.Children.Add(marks);
         Child = grid;
+    }
+
+    public EngineeringSection(Control content, Thickness padding) : this()
+    {
+        SectionContent = content;
+        SectionPadding = padding;
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == SectionContentProperty)
+            innerBorder.Child = change.GetNewValue<Control?>();
+        else if (change.Property == SectionPaddingProperty)
+            innerBorder.Padding = change.GetNewValue<Thickness>();
+        else if (change.Property == NodeBrushProperty || change.Property == BorderBrushProperty)
+            marks.InvalidateVisual();
     }
 
     private sealed class RegistrationMarks(EngineeringSection owner) : Control

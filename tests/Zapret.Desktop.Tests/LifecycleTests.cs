@@ -206,13 +206,21 @@ internal sealed class TestApplication : IDisposable
     public TestServiceManager Service { get; } = new();
     public TestStrategyTester Tester { get; } = new();
     public TestProcessManager Process { get; }
+    public OperationCoordinator Coordinator { get; }
+    public EngineViewModel Engine { get; }
+    public StrategiesViewModel StrategiesVm { get; }
+    public ListsViewModel Lists { get; }
+    public DiagnosticsViewModel DiagnosticsVm { get; }
+    public SettingsViewModel SettingsVm { get; }
+    public UpdatesViewModel Updates { get; }
     public MainViewModel ViewModel { get; }
     public string HostsPath => Path.Combine(workspace, "hosts");
 
     public TestApplication(IDiagnosticService? diagnostics = null, IConnectionHealthService? connection = null,
         bool featureServices = false, IPayloadRecoveryService? payloadRecovery = null, HttpClient? updateClient = null,
         IUpdateService? updateService = null, IStrategyTester? strategyTester = null, IManagedUpdateService? managedUpdates = null,
-        IZapretProcessManager? processManager = null, IServiceManager? serviceManager = null, TelegramProxyViewModel? telegramProxy = null)
+        IZapretProcessManager? processManager = null, IServiceManager? serviceManager = null, TelegramProxyViewModel? telegramProxy = null,
+        IFilterService? filterService = null)
     {
         Distribution = new(Path.Combine(workspace, "zapret"));
         Directory.CreateDirectory(Distribution.ListsDirectory);
@@ -224,15 +232,31 @@ internal sealed class TestApplication : IDisposable
         Strategies = new(Distribution);
         Settings = new(Path.Combine(workspace, "data", "settings.json"));
         Process = new(Service, Distribution);
-        ViewModel = new(Distribution, Strategies, processManager ?? Process, serviceManager ?? Service, new FilterService(Distribution),
-            diagnostics!, new ListService(Distribution), updateService!, strategyTester ?? Tester, Settings, new TestStartupService(),
-            new FakePayloadService(Distribution, Path.Combine(workspace, "data")), new TestPrivilegeService(), NullLogger<MainViewModel>.Instance,
-            backups: featureServices ? new UserDataBackupService(Distribution, Settings, Path.Combine(workspace, "data")) : null,
-            payloadRecovery: payloadRecovery ?? (featureServices ? new PayloadRecoveryService(Distribution, Path.Combine(workspace, "data")) : null),
-            managedUpdates: managedUpdates ?? (updateClient is null ? null : new ManagedUpdateService(Distribution, updateClient,
-                Path.Combine(workspace, "application"), Path.Combine(workspace, "stage"), HostsPath)),
-            connection: connection,
-            history: featureServices ? new StrategyHistoryService(Distribution, Path.Combine(workspace, "data")) : null, telegramProxy: telegramProxy);
+
+        var activeProcess = processManager ?? Process;
+        var activeService = serviceManager ?? Service;
+        var activeTester = strategyTester ?? Tester;
+        var filters = filterService ?? new FilterService(Distribution);
+        var backupService = featureServices ? new UserDataBackupService(Distribution, Settings, Path.Combine(workspace, "data")) : null;
+        var recoveryService = payloadRecovery ?? (featureServices ? new PayloadRecoveryService(Distribution, Path.Combine(workspace, "data")) : null);
+        var historyService = featureServices ? new StrategyHistoryService(Distribution, Path.Combine(workspace, "data")) : null;
+        var managedUpdateService = managedUpdates ?? (updateClient is null ? null : new ManagedUpdateService(Distribution, updateClient,
+            Path.Combine(workspace, "application"), Path.Combine(workspace, "stage"), HostsPath));
+        var startupService = new TestStartupService();
+        var fakesService = new FakePayloadService(Distribution, Path.Combine(workspace, "data"));
+        var privilegeService = new TestPrivilegeService();
+
+        Coordinator = new OperationCoordinator(NullLogger<OperationCoordinator>.Instance);
+        Engine = new EngineViewModel(Distribution, Strategies, activeProcess, activeService, filters,
+            Settings, privilegeService, activeTester, Coordinator, connection);
+        StrategiesVm = new StrategiesViewModel(activeTester, Settings, Engine, Coordinator, historyService);
+        Lists = new ListsViewModel(new ListService(Distribution), Coordinator, backupService);
+        DiagnosticsVm = new DiagnosticsViewModel(diagnostics!, Distribution, NullLogger<DiagnosticsViewModel>.Instance, Coordinator);
+        SettingsVm = new SettingsViewModel(filters, Settings, startupService, fakesService, Engine, Coordinator, backupService, recoveryService);
+        Updates = new UpdatesViewModel(updateService!, Engine, SettingsVm, DiagnosticsVm, Coordinator, managedUpdateService, backupService);
+        ViewModel = new MainViewModel(Coordinator, Engine, StrategiesVm, Lists, DiagnosticsVm, SettingsVm, Updates,
+            NullLogger<MainViewModel>.Instance, telegramProxy);
+
         var initialFile = Path.Combine(Distribution.Root, "general.bat");
         ViewModel.SelectedStrategy = new("general", "general", "General", initialFile,
             BatStrategyParser.Parse(File.ReadAllText(initialFile), Distribution.Root, initialFile,

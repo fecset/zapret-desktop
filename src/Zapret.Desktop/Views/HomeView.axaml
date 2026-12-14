@@ -1,0 +1,429 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:core="clr-namespace:Zapret.Core;assembly=Zapret.Core"
+             xmlns:local="clr-namespace:Zapret.Desktop"
+             x:Class="Zapret.Desktop.HomeView"
+             x:DataType="local:MainViewModel">
+  <StackPanel Spacing="{Binding PageSpacing}">
+    <!-- Heading -->
+    <StackPanel Spacing="{Binding HeadingSpacing}" Margin="{Binding HeadingMargin}">
+      <TextBlock Text="Главная" FontSize="27" FontWeight="Medium" Height="40" />
+      <TextBlock Text="Состояние Zapret и проверка доступности сервисов"
+                 FontSize="13" MinHeight="20"
+                 Foreground="{DynamicResource Engineering.secondary}"
+                 TextWrapping="Wrap" />
+    </StackPanel>
+
+    <!-- Startup warnings -->
+    <ItemsControl ItemsSource="{Binding StartupWarnings}" IsVisible="{Binding HasStartupWarnings}">
+      <ItemsControl.ItemsPanel>
+        <ItemsPanelTemplate>
+          <StackPanel Spacing="{Binding $parent[local:HomeView].((local:MainViewModel)DataContext).PageSpacing}" />
+        </ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="x:String">
+          <local:EngineeringSection SectionPadding="12">
+            <TextBlock Text="{Binding}" FontSize="12" Foreground="{DynamicResource Engineering.warn}" TextWrapping="Wrap" />
+          </local:EngineeringSection>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+
+    <!-- Update Banner -->
+    <local:EngineeringSection AutomationProperties.AutomationId="UpdateBanner"
+                              Background="{DynamicResource Engineering.infoBg}"
+                              SectionPadding="16"
+                              IsVisible="{Binding Updates.HasAvailableUpdates}">
+      <StackPanel Spacing="8">
+        <TextBlock Text="{Binding Updates.UpdateNoticeTitle}" FontSize="15" FontWeight="Medium" />
+        <TextBlock Text="{Binding Updates.UpdateNoticeDetails}"
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <WrapPanel ItemSpacing="8" LineSpacing="8">
+          <local:ActionButton Content="Открыть обновления"
+                              Classes="engineering primary"
+                              Click="OnOpenUpdatesClick" />
+          <local:ActionButton Content="{Binding Updates.WhatsNewLabel}"
+                              IsVisible="{Binding Updates.HasWhatsNew}"
+                              ToolTip.Tip="{Binding Updates.WhatsNewTip}"
+                              Classes="engineering"
+                              Click="OnOpenWhatsNewClick" />
+        </WrapPanel>
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <!-- Engine Control -->
+    <local:EngineeringSection AutomationProperties.AutomationId="EngineControl"
+                              SectionPadding="20">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="{Binding HeroSummarySpacing}">
+          <Border local:Tone.Background="{Binding Engine.StatusBgTone}"
+                  Padding="10,4"
+                  MinWidth="220" Height="26"
+                  HorizontalAlignment="Left">
+            <Grid ColumnDefinitions="6,*" ColumnSpacing="8" VerticalAlignment="Center">
+              <Border Width="6" Height="6" CornerRadius="3"
+                      local:Tone.Background="{Binding Engine.StatusTone}"
+                      VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1"
+                         Text="{Binding Engine.HeroPillText}"
+                         local:Tone.Foreground="{Binding Engine.StatusTone}"
+                         FontSize="12" LineHeight="18"
+                         VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+          <TextBlock Text="{Binding Engine.HeroHeadlineText}"
+                     FontSize="{Binding HeroHeadlineFontSize}"
+                     FontWeight="Medium"
+                     MinHeight="{Binding HeroHeadlineMinHeight}" />
+          <TextBlock Text="{Binding Engine.HeroActiveText}"
+                     FontSize="13"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     MinHeight="20"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+        <local:ActionButton Grid.Column="1"
+                            Width="{Binding ActionWidth}"
+                            VerticalAlignment="Center"
+                            Margin="24,0,0,0"
+                            Content="{Binding Engine.MainActionLabel}"
+                            IsEnabled="{Binding Engine.CanMainAction}"
+                            IsBusy="{Binding Engine.MainActionIsBusy}"
+                            Classes="engineering"
+                            Classes.primary="{Binding !Engine.IsRunning}"
+                            Classes.danger="{Binding Engine.IsRunning}"
+                            Click="OnMainEngineActionClick" />
+      </Grid>
+    </local:EngineeringSection>
+
+    <!-- Service Availability + Optional Telegram Home Card -->
+    <Grid Name="HomeNetworkCards" AutomationProperties.AutomationId="HomeNetworkCards">
+      <local:EngineeringSection Name="ServiceAvailabilitySection"
+                                AutomationProperties.AutomationId="ServiceAvailability"
+                                SectionPadding="20">
+        <StackPanel>
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{Binding ConnectionHeadingSpacing}">
+            <TextBlock Text="Доступность сервисов"
+                       FontSize="16" FontWeight="Medium"
+                       VerticalAlignment="Center" />
+            <local:ActionButton Grid.Column="1"
+                                AutomationProperties.AutomationId="CheckConnection"
+                                AutomationProperties.HelpText="Повторная проверка контрольных HTTPS-адресов"
+                                Content="Проверить соединение"
+                                Width="{Binding ConnectionButtonWidth}"
+                                Classes="engineering"
+                                IsEnabled="{Binding !Busy}"
+                                IsBusy="{Binding Engine.CheckingConnection}"
+                                Click="OnCheckConnectionClick" />
+          </Grid>
+          <TextBlock Text="{Binding Engine.ConnectionTimeText}"
+                     FontSize="12"
+                     MinHeight="18" LineHeight="18"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     Margin="{Binding ConnectionTimeMargin}"
+                     TextWrapping="Wrap" />
+          <ItemsControl ItemsSource="{Binding Engine.ConnectionTargets}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="local:ConnectionTargetViewModel">
+                <StackPanel>
+                  <Grid local:GridLayout.Columns="{Binding $parent[local:HomeView].((local:MainViewModel)DataContext).ConnectionRowColumns}"
+                        MinHeight="{Binding $parent[local:HomeView].((local:MainViewModel)DataContext).ConnectionRowMinHeight}">
+                    <TextBlock Text="{Binding Name}"
+                               FontSize="14" FontWeight="Medium"
+                               VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                      <Border Width="6" Height="6" CornerRadius="3"
+                              local:Tone.Background="{Binding Tone}"
+                              VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding StatusText}"
+                                 FontSize="13"
+                                 local:Tone.Foreground="{Binding Tone}" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="2"
+                               Text="{Binding DurationText}"
+                               FontSize="13"
+                               Foreground="{DynamicResource Engineering.secondary}"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="4"
+                            Classes="engineering disclosure"
+                            Width="{Binding $parent[local:HomeView].((local:MainViewModel)DataContext).ConnectionDisclosureWidth}"
+                            Height="{Binding $parent[local:HomeView].((local:MainViewModel)DataContext).ConnectionDisclosureHeight}"
+                            AutomationProperties.Name="{Binding DisclosureName}"
+                            AutomationProperties.AutomationId="{Binding AutomationDisclosureId}"
+                            AutomationProperties.HelpText="{Binding DisclosureHelpText}"
+                            Click="OnToggleTargetDetailsClick">
+                      <Path Data="{x:Static local:FluentIcons.ChevronDown}"
+                            Stroke="{DynamicResource Engineering.secondary}"
+                            StrokeThickness="1.5"
+                            StrokeLineCap="Round"
+                            Width="10" Height="6"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            RenderTransform="{Binding IsExpanded, Converter={x:Static local:ExpandedChevronTransformConverter.Instance}}" />
+                    </Button>
+                  </Grid>
+                  <Border AutomationProperties.AutomationId="{Binding AutomationDetailsId}"
+                          Background="{DynamicResource Engineering.hover}"
+                          Margin="0,4,0,4"
+                          Padding="16,12"
+                          IsVisible="{Binding IsExpanded}">
+                    <TextBlock Text="{Binding DetailText}"
+                               FontSize="12" LineHeight="18"
+                               Foreground="{DynamicResource Engineering.secondary}"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                  </Border>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <TextBlock Text="{Binding ConnectionScopeText}"
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap"
+                     Margin="{Binding ConnectionScopeMargin}" />
+        </StackPanel>
+      </local:EngineeringSection>
+
+      <local:EngineeringSection Name="TelegramHomeSection"
+                                AutomationProperties.AutomationId="TelegramHome"
+                                SectionPadding="20"
+                                IsVisible="{Binding HasTelegramProxy}">
+        <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="10">
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <local:TelegramMark Width="24" Height="24"
+                                Foreground="{DynamicResource Engineering.secondary}" />
+            <TextBlock Text="Telegram прокси"
+                       FontSize="16" FontWeight="Medium"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel Grid.Row="1" Spacing="4" VerticalAlignment="Top">
+            <Border Name="TelegramHomeStatusPill"
+                    AutomationProperties.AutomationId="TelegramHomeStatus"
+                    Padding="10,4" MinWidth="220" Height="26"
+                    HorizontalAlignment="Left"
+                    Background="{DynamicResource Engineering.active}">
+              <Grid ColumnDefinitions="6,*" ColumnSpacing="8" VerticalAlignment="Center">
+                <Border Name="TelegramHomeDot" Width="6" Height="6" CornerRadius="3" VerticalAlignment="Center" />
+                <TextBlock Name="TelegramHomeStatusText" Grid.Column="1" Text="" FontSize="12" LineHeight="18" VerticalAlignment="Center" />
+              </Grid>
+            </Border>
+            <TextBlock Name="TelegramHomeAddress" Text="" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" TextWrapping="Wrap" />
+            <TextBlock Name="TelegramHomeSummaryText"
+                       AutomationProperties.AutomationId="TelegramHomeSummary"
+                       Text=""
+                       FontSize="12" Foreground="{DynamicResource Engineering.secondary}"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+          <WrapPanel Grid.Row="2" ItemSpacing="8" LineSpacing="8">
+            <local:ActionButton Name="TelegramHomeToggleButton"
+                                AutomationProperties.AutomationId="TelegramHomeToggle"
+                                Width="264"
+                                Classes="engineering"
+                                Click="OnTelegramHomeToggleClick" />
+            <local:ActionButton Classes="engineering icon"
+                                AutomationProperties.Name="Настройки Telegram прокси"
+                                ToolTip.Tip="Настройки Telegram прокси"
+                                Click="OnTelegramHomeSettingsClick">
+              <PathIcon Data="{x:Static local:FluentIcons.Settings}" Width="20" Height="20"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </local:ActionButton>
+          </WrapPanel>
+          <TextBlock Name="TelegramHomeErrorText"
+                     Grid.Row="3"
+                     AutomationProperties.AutomationId="TelegramHomeError"
+                     Text=""
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.bad}"
+                     TextWrapping="Wrap"
+                     IsVisible="False" />
+        </Grid>
+      </local:EngineeringSection>
+    </Grid>
+
+    <!-- Component Status -->
+    <local:EngineeringSection AutomationProperties.AutomationId="ComponentStatus"
+                              SectionPadding="0">
+      <Grid ColumnDefinitions="*,*,*">
+        <StackPanel Spacing="{Binding MetricStackSpacing}" Margin="20">
+          <TextBlock Text="ДВИЖОК" FontSize="12" LineHeight="18" Foreground="{DynamicResource Engineering.secondary}" />
+          <Grid ColumnDefinitions="6,*">
+            <Border Width="6" Height="6" CornerRadius="3"
+                    local:Tone.Background="{Binding Engine.StatusTone}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1"
+                       Text="{Binding Engine.EngineMetricValue}"
+                       FontSize="{Binding MetricValueFontSize}"
+                       FontWeight="Medium"
+                       LineHeight="{Binding MetricValueLineHeight}"
+                       Margin="10,0,0,0" />
+          </Grid>
+          <TextBlock Text="{Binding Engine.EngineMetricDetail}"
+                     FontSize="12" LineHeight="18"
+                     Foreground="{DynamicResource Engineering.secondary}" />
+        </StackPanel>
+
+        <Border Grid.Column="1" Width="1"
+                Background="{DynamicResource Engineering.border}"
+                Margin="0,20"
+                HorizontalAlignment="Left" />
+        <StackPanel Grid.Column="1" Spacing="{Binding MetricStackSpacing}" Margin="20">
+          <TextBlock Text="СЕТЕВОЙ ДРАЙВЕР" FontSize="12" LineHeight="18" Foreground="{DynamicResource Engineering.secondary}" />
+          <Grid ColumnDefinitions="6,*">
+            <Border Width="6" Height="6" CornerRadius="3"
+                    local:Tone.Background="{Binding Engine.DriverMetricTone}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1"
+                       Text="{Binding Engine.DriverMetricValue}"
+                       FontSize="{Binding MetricValueFontSize}"
+                       FontWeight="Medium"
+                       LineHeight="{Binding MetricValueLineHeight}"
+                       Margin="10,0,0,0" />
+          </Grid>
+          <TextBlock Text="WinDivert"
+                     FontSize="12" LineHeight="18"
+                     Foreground="{DynamicResource Engineering.secondary}" />
+        </StackPanel>
+
+        <Border Grid.Column="2" Width="1"
+                Background="{DynamicResource Engineering.border}"
+                Margin="0,20"
+                HorizontalAlignment="Left" />
+        <StackPanel Grid.Column="2" Spacing="{Binding MetricStackSpacing}" Margin="20">
+          <TextBlock Text="СЛУЖБА WINDOWS" FontSize="12" LineHeight="18" Foreground="{DynamicResource Engineering.secondary}" />
+          <Grid ColumnDefinitions="6,*">
+            <Border Width="6" Height="6" CornerRadius="3"
+                    local:Tone.Background="{Binding Engine.ServiceMetricTone}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1"
+                       Text="{Binding Engine.ServiceMetricValue}"
+                       FontSize="{Binding MetricValueFontSize}"
+                       FontWeight="Medium"
+                       LineHeight="{Binding MetricValueLineHeight}"
+                       Margin="10,0,0,0" />
+          </Grid>
+          <TextBlock Text="Запуск до входа в Windows"
+                     FontSize="12" LineHeight="18"
+                     Foreground="{DynamicResource Engineering.secondary}" />
+        </StackPanel>
+      </Grid>
+    </local:EngineeringSection>
+
+    <!-- Idle Loaded Driver Unload Prompt -->
+    <ContentControl Content="{Binding Engine.UnloadDriverPrompt}"
+                    IsVisible="{Binding Engine.ShowUnloadDriverNotice}">
+      <ContentControl.DataTemplates>
+        <DataTemplate x:DataType="x:String">
+          <local:EngineeringSection SectionPadding="16">
+            <StackPanel Spacing="10">
+              <TextBlock Text="{Binding}" FontSize="12" Foreground="{DynamicResource Engineering.warn}" TextWrapping="Wrap" />
+              <local:ActionButton Content="Выгрузить WinDivert"
+                                  Classes="engineering"
+                                  HorizontalAlignment="Left"
+                                  IsEnabled="{Binding $parent[local:HomeView].((local:MainViewModel)DataContext).Engine.CanUnloadDriver}"
+                                  IsBusy="{Binding $parent[local:HomeView].((local:MainViewModel)DataContext).Engine.IsUnloadingDriver}"
+                                  Click="OnUnloadDriverClick" />
+            </StackPanel>
+          </local:EngineeringSection>
+        </DataTemplate>
+      </ContentControl.DataTemplates>
+    </ContentControl>
+
+    <!-- Launch Strategy -->
+    <local:EngineeringSection AutomationProperties.AutomationId="LaunchStrategy"
+                              SectionPadding="20">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+        <StackPanel Spacing="6" VerticalAlignment="Center">
+          <TextBlock Text="Стратегия для следующего запуска" FontSize="16" FontWeight="Medium" />
+          <TextBlock Text="Выбор сохраняется. Если Zapret уже работает, смена вступит в силу после перезапуска."
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+          <TextBlock Text="Стратегия — набор настроек для вашей сети. Выберите вариант вручную; если нужные сервисы не работают, сравните варианты в разделе «Стратегии»."
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+          <ContentControl Content="{Binding Engine.RestartNoticeText}"
+                          IsVisible="{Binding Engine.ShowRestartNotice}">
+            <ContentControl.DataTemplates>
+              <DataTemplate x:DataType="x:String">
+                <Grid AutomationProperties.AutomationId="RestartNotice">
+                  <TextBlock Text="{Binding}"
+                             Margin="0,6,0,0"
+                             FontSize="12"
+                             Foreground="{DynamicResource Engineering.warn}"
+                             TextWrapping="Wrap" />
+                </Grid>
+              </DataTemplate>
+            </ContentControl.DataTemplates>
+          </ContentControl>
+        </StackPanel>
+        <ComboBox Name="LaunchStrategyPicker"
+                  Grid.Column="1"
+                  Width="260"
+                  Classes="engineering"
+                  AutomationProperties.AutomationId="LaunchStrategyPicker"
+                  AutomationProperties.Name="Стратегия для следующего запуска"
+                  ItemsSource="{Binding Engine.Strategies}"
+                  SelectedItem="{Binding Engine.SelectedStrategy, Mode=OneWay}"
+                  SelectionChanged="OnLaunchStrategySelectionChanged">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="core:ZapretStrategy">
+              <TextBlock Text="{Binding Converter={x:Static local:StrategyDisplayNameConverter.Instance}}" FontSize="13" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+      </Grid>
+    </local:EngineeringSection>
+
+    <local:ActionButton AutomationProperties.AutomationId="ApplyLaunchStrategy"
+                        Content="Применить выбор и перезапустить"
+                        HorizontalAlignment="Left"
+                        Classes="engineering"
+                        Classes.primary="{Binding Engine.IsRestartPending}"
+                        IsEnabled="{Binding Engine.CanApplyAndRestart}"
+                        IsBusy="{Binding Engine.IsApplyingAndRestarting}"
+                        Click="OnApplyAndRestartClick" />
+
+    <!-- Quick Actions -->
+    <TextBlock Text="Быстрые действия" FontSize="17" FontWeight="Medium" Margin="0,8,0,0" />
+    <Grid ColumnDefinitions="*,*" ColumnSpacing="16">
+      <local:ActionButton Classes="engineering quick"
+                          AutomationProperties.Name="Проверить систему"
+                          IsBusy="{Binding DiagnosticsVm.IsDiagnosing}"
+                          Click="OnQuickDiagnoseClick">
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <PathIcon Data="{x:Static local:FluentIcons.ShieldCheckmark}"
+                    Width="20" Height="20"
+                    Foreground="{DynamicResource Engineering.secondary}"
+                    VerticalAlignment="Center" />
+          <StackPanel Spacing="4">
+            <TextBlock Text="Проверить систему" FontSize="13" FontWeight="Medium" />
+            <TextBlock Text="Файлы, драйвер и служба" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+          </StackPanel>
+        </StackPanel>
+      </local:ActionButton>
+      <local:ActionButton Grid.Column="1"
+                          Classes="engineering quick"
+                          AutomationProperties.Name="Подобрать стратегию"
+                          Click="OnQuickStrategiesClick">
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <PathIcon Data="{x:Static local:FluentIcons.Apps}"
+                    Width="20" Height="20"
+                    Foreground="{DynamicResource Engineering.secondary}"
+                    VerticalAlignment="Center" />
+          <StackPanel Spacing="4">
+            <TextBlock Text="Подобрать стратегию" FontSize="13" FontWeight="Medium" />
+            <TextBlock Text="Сравнить доступные варианты" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+          </StackPanel>
+        </StackPanel>
+      </local:ActionButton>
+    </Grid>
+
+    <TextBlock Text="{Binding Engine.FooterSummaryText}"
+               FontSize="12"
+               Foreground="{DynamicResource Engineering.secondary}" />
+  </StackPanel>
+</UserControl>

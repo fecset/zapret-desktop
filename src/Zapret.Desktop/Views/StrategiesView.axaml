@@ -1,0 +1,201 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:core="clr-namespace:Zapret.Core;assembly=Zapret.Core"
+             xmlns:local="clr-namespace:Zapret.Desktop"
+             x:Class="Zapret.Desktop.StrategiesView"
+             x:DataType="local:MainViewModel">
+  <StackPanel Spacing="{Binding PageSpacing}">
+    <StackPanel Spacing="{Binding HeadingSpacing}" Margin="{Binding HeadingMargin}">
+      <TextBlock Text="Стратегии" FontSize="27" FontWeight="Medium" Height="40" />
+      <TextBlock Text="Выберите способ запуска. Zapret автоматически обнаруживает новые general*.bat."
+                 FontSize="13" MinHeight="20"
+                 Foreground="{DynamicResource Engineering.secondary}"
+                 TextWrapping="Wrap" />
+    </StackPanel>
+
+    <TextBlock Text="{Binding StrategiesVm.AvailableCountText}"
+               FontSize="14" FontWeight="Medium"
+               Foreground="{DynamicResource Engineering.secondary}" />
+
+    <StackPanel Orientation="Horizontal" Spacing="9">
+      <local:ActionButton Content="Автоподбор"
+                          Classes="engineering primary"
+                          IsEnabled="{Binding StrategiesVm.CanStartTest}"
+                          IsBusy="{Binding StrategiesVm.TestingStrategies}"
+                          Click="OnTestStrategiesClick" />
+      <local:ActionButton Content="Отменить тест"
+                          Classes="engineering"
+                          IsEnabled="{Binding StrategiesVm.CanCancelTest}"
+                          Click="OnCancelTestClick" />
+    </StackPanel>
+
+    <TextBlock Text="Автоподбор проверяет соединение через каждую стратегию. Для него остановите winws и удалите службу zapret."
+               FontSize="12"
+               Foreground="{DynamicResource Engineering.secondary}"
+               TextWrapping="Wrap" />
+
+    <local:EngineeringSection SectionPadding="14" IsVisible="{Binding StrategiesVm.ShowSummary}">
+      <StackPanel Spacing="8">
+        <TextBlock Text="{Binding StrategiesVm.ProgressText}" FontSize="13" FontWeight="Medium" />
+        <ProgressBar Minimum="0"
+                     Maximum="{Binding StrategiesVm.ProgressMaximum}"
+                     Value="{Binding StrategiesVm.DoneCount}"
+                     Height="8" />
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <local:EngineeringSection SectionPadding="14" IsVisible="{Binding StrategiesVm.ShowSummary}">
+      <TextBlock Text="{Binding StrategiesVm.SummaryText}"
+                 FontSize="13" FontWeight="Medium"
+                 local:Tone.Foreground="{Binding StrategiesVm.SummaryTone}"
+                 TextWrapping="Wrap" />
+    </local:EngineeringSection>
+
+    <local:ActionButton Content="Применить рекомендацию"
+                        Classes="engineering"
+                        HorizontalAlignment="Left"
+                        IsEnabled="{Binding StrategiesVm.CanApplyRecommendation}"
+                        IsBusy="{Binding StrategiesVm.IsApplyingRecommendation}"
+                        Click="OnApplyRecommendationClick" />
+
+    <local:EngineeringSection SectionPadding="16">
+      <StackPanel Spacing="8">
+        <TextBlock Text="История автоподбора" FontSize="16" FontWeight="Medium" />
+        <ComboBox Classes="engineering"
+                  HorizontalAlignment="Stretch"
+                  ItemsSource="{Binding StrategiesVm.TestHistory}"
+                  SelectedItem="{Binding StrategiesVm.SelectedHistoryEntry}">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="core:StrategyHistoryEntry">
+              <TextBlock Text="{Binding Converter={x:Static local:HistoryDisplayConverter.Instance}}" FontSize="12" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+          <local:ActionButton Content="Открыть результат"
+                              Classes="engineering"
+                              IsEnabled="{Binding StrategiesVm.CanFeatureAction}"
+                              IsBusy="{Binding StrategiesVm.IsOpeningHistory}"
+                              Click="OnShowHistoryClick" />
+          <local:ActionButton Content="Применить рекомендацию из истории"
+                              Classes="engineering"
+                              IsEnabled="{Binding StrategiesVm.CanFeatureAction}"
+                              IsBusy="{Binding StrategiesVm.IsApplyingHistoryRecommendation}"
+                              Click="OnApplyHistoryRecommendationClick" />
+        </WrapPanel>
+        <StackPanel Spacing="8" IsVisible="{Binding StrategiesVm.ShowHistoryDetails}">
+          <TextBlock Text="{Binding StrategiesVm.HistoryReportStatus}"
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+          <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding StrategiesVm.HistoryCheckLines}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Spacing="8" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="local:StrategyHistoryCheckDisplay">
+                  <TextBlock Text="{Binding Line}" FontSize="12" TextWrapping="Wrap" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+          <Expander Header="Подробный отчёт" HorizontalAlignment="Stretch">
+            <TextBox Text="{Binding StrategiesVm.HistoryReportText, Mode=OneWay}"
+                     IsReadOnly="True"
+                     AcceptsReturn="True"
+                     TextWrapping="NoWrap"
+                     Height="180"
+                     Background="{DynamicResource Engineering.active}"
+                     Foreground="{DynamicResource Engineering.text}"
+                     FontFamily="{StaticResource Engineering.Font}" />
+          </Expander>
+          <local:ActionButton Content="Скрыть результат"
+                              Classes="engineering"
+                              HorizontalAlignment="Left"
+                              Click="OnCloseHistoryClick" />
+        </StackPanel>
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <local:EngineeringSection SectionPadding="20">
+      <ItemsControl ItemsSource="{Binding StrategiesVm.StrategyItems}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="12" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="local:StrategyItemViewModel">
+            <Border Padding="16"
+                    Background="{DynamicResource Engineering.surface}"
+                    BorderBrush="{DynamicResource Engineering.border}"
+                    BorderThickness="1">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="7">
+                  <StackPanel Orientation="Horizontal" Spacing="10">
+                    <TextBlock Text="{Binding DisplayName}" FontSize="15" FontWeight="Medium" />
+                    <Border IsVisible="{Binding IsSelected}"
+                            Background="{DynamicResource Engineering.active}"
+                            Padding="9,4" CornerRadius="3"
+                            HorizontalAlignment="Left">
+                      <TextBlock Text="ВЫБРАНА" FontSize="12" FontWeight="Medium"
+                                 Foreground="{DynamicResource Engineering.good}" />
+                    </Border>
+                    <Border IsVisible="{Binding IsExperimental}"
+                            Background="{DynamicResource Engineering.active}"
+                            Padding="9,4" CornerRadius="3"
+                            HorizontalAlignment="Left">
+                      <TextBlock Text="ЭКСПЕРИМЕНТ" FontSize="12" FontWeight="Medium"
+                                 Foreground="{DynamicResource Engineering.warn}" />
+                    </Border>
+                    <Border IsVisible="{Binding ShowFakeTls}"
+                            Background="{DynamicResource Engineering.active}"
+                            Padding="9,4" CornerRadius="3"
+                            HorizontalAlignment="Left">
+                      <TextBlock Text="FAKE TLS" FontSize="12" FontWeight="Medium"
+                                 Foreground="{DynamicResource Engineering.primary}" />
+                    </Border>
+                    <Border IsVisible="{Binding ShowSimpleFake}"
+                            Background="{DynamicResource Engineering.active}"
+                            Padding="9,4" CornerRadius="3"
+                            HorizontalAlignment="Left">
+                      <TextBlock Text="SIMPLE FAKE" FontSize="12" FontWeight="Medium"
+                                 Foreground="{DynamicResource Engineering.primary}" />
+                    </Border>
+                  </StackPanel>
+                  <TextBlock Text="{Binding SummaryLine}"
+                             FontSize="12"
+                             Foreground="{DynamicResource Engineering.secondary}"
+                             TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding ResultText}"
+                             FontSize="12"
+                             local:Tone.Foreground="{Binding ResultTone}"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            Spacing="7"
+                            VerticalAlignment="Center"
+                            Margin="15,0,0,0">
+                  <local:ActionButton Content="{Binding SelectLabel}"
+                                      Classes="engineering"
+                                      IsEnabled="{Binding CanSelect}"
+                                      IsBusy="{Binding IsSelecting}"
+                                      Click="OnSelectStrategyClick" />
+                  <local:ActionButton Content="Запустить"
+                                      Classes="engineering primary"
+                                      IsEnabled="{Binding CanStart}"
+                                      IsBusy="{Binding IsStarting}"
+                                      Click="OnStartStrategyClick" />
+                </StackPanel>
+              </Grid>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </local:EngineeringSection>
+  </StackPanel>
+</UserControl>

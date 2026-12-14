@@ -1,0 +1,608 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:core="clr-namespace:Zapret.Core;assembly=Zapret.Core"
+             xmlns:local="clr-namespace:Zapret.Desktop"
+             x:Class="Zapret.Desktop.SettingsView"
+             x:DataType="local:MainViewModel">
+  <StackPanel Spacing="{Binding PageSpacing}">
+    <StackPanel Spacing="{Binding HeadingSpacing}" Margin="{Binding HeadingMargin}">
+      <TextBlock Text="Настройки" FontSize="27" FontWeight="Medium" Height="40" />
+      <TextBlock Text="Запуск, фильтры и параметры приложения."
+                 FontSize="13" MinHeight="20"
+                 Foreground="{DynamicResource Engineering.secondary}"
+                 TextWrapping="Wrap" />
+    </StackPanel>
+
+    <!-- Windows Service -->
+    <local:EngineeringSection SectionPadding="20">
+      <StackPanel Spacing="12">
+        <TextBlock Text="Служба Windows" FontSize="17" FontWeight="Medium" />
+        <TextBlock Text="{Binding SettingsVm.ServiceStatusText}"
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <TextBlock Text="Запуск и перезапуск службы применяют выбранную стратегию и текущие настройки Game Filter."
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <TextBlock Text="Перед запуском службы остановите работающий winws. Внешний экземпляр остановите там, где он был запущен."
+                   IsVisible="{Binding SettingsVm.ShowServiceConflictWarning}"
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.warn}"
+                   TextWrapping="Wrap" />
+        <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+          <local:ActionButton Content="Установить службу"
+                              Classes="engineering primary"
+                              IsVisible="{Binding SettingsVm.ShowServiceInstall}"
+                              IsEnabled="{Binding SettingsVm.CanEngineAction}"
+                              IsBusy="{Binding SettingsVm.IsInstallingService}"
+                              Tag="install"
+                              Click="OnServiceActionClick" />
+          <local:ActionButton Content="Остановить службу"
+                              Classes="engineering"
+                              IsVisible="{Binding SettingsVm.ShowServiceRunningActions}"
+                              IsEnabled="{Binding SettingsVm.CanEngineAction}"
+                              IsBusy="{Binding SettingsVm.IsStoppingService}"
+                              Tag="stop"
+                              Click="OnServiceActionClick" />
+          <local:ActionButton Content="Перезапустить"
+                              Classes="engineering"
+                              IsVisible="{Binding SettingsVm.ShowServiceRunningActions}"
+                              IsEnabled="{Binding SettingsVm.CanEngineAction}"
+                              IsBusy="{Binding SettingsVm.IsRestartingService}"
+                              Tag="restart"
+                              Click="OnServiceActionClick" />
+          <local:ActionButton Content="Запустить службу"
+                              Classes="engineering primary"
+                              IsVisible="{Binding SettingsVm.ShowServiceStoppedActions}"
+                              IsEnabled="{Binding SettingsVm.CanEngineAction}"
+                              IsBusy="{Binding SettingsVm.IsStartingService}"
+                              Tag="start"
+                              Click="OnServiceActionClick" />
+          <local:ActionButton Content="Удалить службу"
+                              Classes="engineering danger"
+                              IsVisible="{Binding SettingsVm.ShowRemoveService}"
+                              IsEnabled="{Binding SettingsVm.CanEngineAction}"
+                              IsBusy="{Binding SettingsVm.IsRemovingService}"
+                              Tag="remove"
+                              Click="OnServiceActionClick" />
+        </WrapPanel>
+        <CheckBox Classes="engineering"
+                  Content="Запускать службу вместе с Windows"
+                  IsVisible="{Binding SettingsVm.ShowServiceAutoStart}"
+                  IsEnabled="{Binding SettingsVm.CanEngineAction}"
+                  IsChecked="{Binding SettingsVm.ServiceAutoStart, Mode=TwoWay}" />
+        <local:ActionButton Content="Перезапустить с правами администратора"
+                            Classes="engineering primary"
+                            HorizontalAlignment="Left"
+                            IsVisible="{Binding SettingsVm.ShowElevationButton}"
+                            Click="OnElevateClick" />
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <!-- Filters -->
+    <local:EngineeringSection SectionPadding="20">
+      <StackPanel Spacing="12">
+        <TextBlock Text="Фильтры" FontSize="17" FontWeight="Medium" />
+        <ContentControl Content="{Binding Engine.FilterRestartNotice}"
+                        IsVisible="{Binding Engine.FiltersNeedRestart}">
+          <ContentControl.DataTemplates>
+            <DataTemplate x:DataType="x:String">
+              <TextBlock AutomationProperties.AutomationId="filter-restart-notice"
+                         Text="{Binding}"
+                         FontSize="13"
+                         Foreground="{DynamicResource Engineering.warn}"
+                         TextWrapping="Wrap" />
+            </DataTemplate>
+          </ContentControl.DataTemplates>
+        </ContentControl>
+        <TextBlock Text="Game Filter" FontSize="13" FontWeight="Medium" />
+        <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+          <StackPanel Spacing="5">
+            <TextBlock Text="Режим" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+            <ComboBox Width="205"
+                      Classes="engineering"
+                      ItemsSource="{Binding SettingsVm.GameModes}"
+                      SelectedItem="{Binding SettingsVm.Draft.GameMode, Mode=TwoWay}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="core:GameFilterMode">
+                  <TextBlock Text="{Binding Converter={x:Static local:GameFilterModeConverter.Instance}}" FontSize="12" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </StackPanel>
+          <StackPanel Spacing="5">
+            <TextBlock Text="TCP порты" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+            <TextBox Width="170"
+                     Classes="engineering"
+                     PlaceholderText="TCP порты"
+                     Text="{Binding SettingsVm.Draft.TcpPorts, Mode=TwoWay}" />
+          </StackPanel>
+          <StackPanel Spacing="5">
+            <TextBlock Text="UDP порты" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+            <TextBox Width="170"
+                     Classes="engineering"
+                     PlaceholderText="UDP порты"
+                     Text="{Binding SettingsVm.Draft.UdpPorts, Mode=TwoWay}" />
+          </StackPanel>
+        </WrapPanel>
+        <TextBlock Text="IPSet Filter" FontSize="13" FontWeight="Medium" />
+        <ComboBox Width="275"
+                  Classes="engineering"
+                  HorizontalAlignment="Left"
+                  ItemsSource="{Binding SettingsVm.IpSetModes}"
+                  SelectedItem="{Binding SettingsVm.Draft.IpSetMode, Mode=TwoWay}">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="core:IpSetMode">
+              <TextBlock Text="{Binding Converter={x:Static local:IpSetModeConverter.Instance}}" FontSize="12" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <TextBlock Text="YouTube WS (zapret 2.x)" FontSize="13" FontWeight="Medium" />
+        <ComboBox AutomationProperties.AutomationId="YoutubeWsModePicker"
+                  Width="275"
+                  Classes="engineering"
+                  HorizontalAlignment="Left"
+                  ItemsSource="{Binding SettingsVm.YoutubeWsModes}"
+                  SelectedItem="{Binding SettingsVm.Draft.YoutubeWsMode, Mode=TwoWay}">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="core:YoutubeWsMode">
+              <TextBlock Text="{Binding Converter={x:Static local:YoutubeWsModeConverter.Instance}}" FontSize="12" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <TextBlock Text="Параметры обхода Googlevideo для стратегий zapret 2.x; изменение применяется после перезапуска."
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <WrapPanel ItemSpacing="8" LineSpacing="8">
+          <local:ActionButton Content="Сохранить фильтры"
+                              Classes="engineering primary"
+                              IsEnabled="{Binding SettingsVm.CanEngineAction}"
+                              IsBusy="{Binding SettingsVm.IsApplyingFilters}"
+                              Click="OnApplyFiltersClick" />
+          <local:ActionButton Content="Применить и перезапустить Zapret"
+                              Classes="engineering"
+                              IsEnabled="{Binding SettingsVm.CanApplyAndRestartFilters}"
+                              IsBusy="{Binding SettingsVm.IsApplyingAndRestartingFilters}"
+                              Click="OnApplyFiltersAndRestartClick" />
+        </WrapPanel>
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <!-- App Settings -->
+    <local:EngineeringSection SectionPadding="20">
+      <StackPanel Spacing="12">
+        <TextBlock Text="Приложение" FontSize="17" FontWeight="Medium" />
+        <CheckBox Classes="engineering"
+                  Content="Запускать приложение вместе с Windows"
+                  IsChecked="{Binding SettingsVm.Draft.StartWithWindows, Mode=TwoWay}" />
+        <CheckBox Classes="engineering"
+                  Margin="28,0,0,0"
+                  Content="При автозапуске сворачивать окно в трей"
+                  IsVisible="{Binding SettingsVm.Draft.StartWithWindows}"
+                  IsChecked="{Binding SettingsVm.Draft.StartInTray, Mode=TwoWay}" />
+        <CheckBox Classes="engineering"
+                  Content="Запускать Zapret при открытии приложения"
+                  IsChecked="{Binding SettingsVm.Draft.StartZapretOnLaunch, Mode=TwoWay}" />
+        <CheckBox Classes="engineering"
+                  Content="При закрытии скрывать окно в трей"
+                  IsChecked="{Binding SettingsVm.Draft.MinimizeToTray, Mode=TwoWay}" />
+        <CheckBox Classes="engineering"
+                  Content="Проверять обновления при запуске"
+                  IsChecked="{Binding SettingsVm.Draft.CheckUpdates, Mode=TwoWay}" />
+        <CheckBox Classes="engineering"
+                  Content="Проверять доступность сервисов после запуска Zapret"
+                  IsChecked="{Binding SettingsVm.Draft.CheckConnectionAfterStart, Mode=TwoWay}" />
+        <TextBlock Text="Для запуска стратегии вместе с Windows включите «Запускать приложение вместе с Windows» и «Запускать Zapret при открытии приложения»."
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <StackPanel Orientation="Vertical" Spacing="6">
+          <TextBlock Text="Тема" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+          <ComboBox Width="160"
+                    Classes="engineering"
+                    HorizontalAlignment="Left"
+                    ItemsSource="{Binding SettingsVm.ThemeOptions}"
+                    SelectedItem="{Binding SettingsVm.Draft.Theme, Mode=TwoWay}" />
+        </StackPanel>
+        <local:ActionButton Content="Сохранить настройки"
+                            Classes="engineering primary"
+                            HorizontalAlignment="Left"
+                            IsBusy="{Binding SettingsVm.IsSavingSettings}"
+                            Click="OnSaveSettingsClick" />
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <!-- Updates -->
+    <local:EngineeringSection Name="UpdatesPanelSection"
+                              AutomationProperties.AutomationId="UpdatesPanel"
+                              SectionPadding="20">
+      <StackPanel Spacing="12">
+        <TextBlock Text="Обновления" FontSize="17" FontWeight="Medium" />
+        <TextBlock Text="Приложение и zapret обновляются отдельно. Ваши списки и настройки сохраняются."
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <StackPanel Spacing="6" IsVisible="{Binding Updates.ShowDesktopOutcome}">
+          <TextBlock Text="{Binding Updates.DesktopOutcomeTitle}"
+                     FontSize="14" FontWeight="Medium"
+                     local:Tone.Foreground="{Binding Updates.DesktopOutcomeTone}" />
+          <TextBlock Text="{Binding Updates.DesktopOutcomeDetail}"
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+          <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="6"
+                     IsVisible="{Binding Updates.ShowDesktopOutcomeUpstreamHint}">
+            <TextBlock Text="{Binding Updates.DesktopOutcomeUpstreamHint}"
+                       FontSize="12"
+                       Foreground="{DynamicResource Engineering.warn}"
+                       VerticalAlignment="Center"
+                       TextWrapping="Wrap" />
+            <local:ActionButton Content="Обновить zapret сейчас"
+                                Classes="engineering link"
+                                Padding="6,2"
+                                MinHeight="0"
+                                IsEnabled="{Binding Updates.CanStartUpdateAction}"
+                                IsBusy="{Binding Updates.IsUpdatingDistribution}"
+                                Click="OnUpdateDistributionClick" />
+          </WrapPanel>
+        </StackPanel>
+        <local:ActionButton Content="Проверить обновления"
+                            Classes="engineering"
+                            HorizontalAlignment="Left"
+                            IsEnabled="{Binding Updates.CanCheckUpdates}"
+                            IsBusy="{Binding Updates.CheckingUpdates}"
+                            Click="OnCheckUpdatesClick" />
+
+        <Border Padding="14"
+                Background="{DynamicResource Engineering.infoBg}"
+                BorderBrush="{DynamicResource Engineering.border}"
+                BorderThickness="1"
+                IsVisible="{Binding Updates.PreparingData}">
+          <StackPanel Spacing="8">
+            <TextBlock Text="{Binding Updates.PreparationMessage}"
+                       FontSize="12"
+                       Foreground="{DynamicResource Engineering.secondary}"
+                       TextWrapping="Wrap" />
+            <ProgressBar Minimum="0" Maximum="100" Height="8"
+                         IsVisible="{Binding Updates.PreparingData}"
+                         IsIndeterminate="{Binding Updates.PreparationIndeterminate}"
+                         Value="{Binding Updates.PreparationProgressValue}" />
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Updates.PreparationProgressStageText}"
+                         FontSize="12"
+                         Foreground="{DynamicResource Engineering.secondary}" />
+              <TextBlock Grid.Column="1"
+                         Text="{Binding Updates.PreparationProgressPercentText}"
+                         IsVisible="{Binding Updates.HasPreparationProgressPercent}"
+                         FontSize="12" FontWeight="Medium"
+                         Foreground="{DynamicResource Engineering.info}" />
+            </Grid>
+            <local:ActionButton Content="Отменить подготовку"
+                                Classes="engineering"
+                                HorizontalAlignment="Left"
+                                Click="OnCancelPreparationClick" />
+          </StackPanel>
+        </Border>
+
+        <!-- UpdateRow:zapret -->
+        <Grid AutomationProperties.AutomationId="UpdateRow:zapret"
+              ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <StackPanel Spacing="5">
+            <TextBlock Text="zapret" FontSize="14" FontWeight="Medium" />
+            <TextBlock Text="{Binding Updates.UpstreamStatusText}"
+                       FontSize="12"
+                       local:Tone.Foreground="{Binding Updates.UpstreamStatusTone}"
+                       TextWrapping="Wrap" />
+            <TextBlock Text="Работающий Zapret будет временно остановлен и запущен снова."
+                       FontSize="12"
+                       Foreground="{DynamicResource Engineering.secondary}"
+                       TextWrapping="Wrap" />
+            <TextBlock Text="{Binding Updates.DistributionPlanSummary}"
+                       IsVisible="{Binding Updates.ShowDistributionPlanSummary}"
+                       FontSize="12"
+                       Foreground="{DynamicResource Engineering.secondary}"
+                       TextWrapping="Wrap" />
+            <local:ActionButton Content="Что нового в zapret"
+                                Classes="engineering link"
+                                IsVisible="{Binding Updates.ShowUpstreamReleaseNotes}"
+                                Click="OnUpstreamReleaseNotesClick" />
+          </StackPanel>
+          <WrapPanel Grid.Column="1" ItemSpacing="8" LineSpacing="8" VerticalAlignment="Center">
+            <local:ActionButton Content="{Binding Updates.UpstreamUpdateButtonLabel}"
+                                Classes="engineering primary"
+                                IsVisible="{Binding Updates.ShowUpstreamUpdateButton}"
+                                IsEnabled="{Binding Updates.CanStartUpdateAction}"
+                                IsBusy="{Binding Updates.IsUpdatingDistribution}"
+                                Click="OnUpdateDistributionClick" />
+          </WrapPanel>
+        </Grid>
+
+        <!-- UpdateRow:Zapret Desktop -->
+        <Grid AutomationProperties.AutomationId="UpdateRow:Zapret Desktop"
+              ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <StackPanel Spacing="5">
+            <TextBlock Text="Zapret Desktop" FontSize="14" FontWeight="Medium" />
+            <TextBlock Text="{Binding Updates.DesktopStatusText}"
+                       FontSize="12"
+                       local:Tone.Foreground="{Binding Updates.DesktopStatusTone}"
+                       TextWrapping="Wrap" />
+            <TextBlock Text="Приложение закроется и откроется снова. Установленный zapret сохранится."
+                       FontSize="12"
+                       Foreground="{DynamicResource Engineering.secondary}"
+                       TextWrapping="Wrap" />
+            <TextBlock Text="{Binding Updates.DesktopPlanSummary}"
+                       IsVisible="{Binding Updates.ShowDesktopPlanSummary}"
+                       FontSize="12"
+                       Foreground="{DynamicResource Engineering.secondary}"
+                       TextWrapping="Wrap" />
+            <local:ActionButton Content="Что нового в Zapret Desktop"
+                                Classes="engineering link"
+                                IsVisible="{Binding Updates.ShowDesktopReleaseNotes}"
+                                Click="OnDesktopReleaseNotesClick" />
+          </StackPanel>
+          <WrapPanel Grid.Column="1" ItemSpacing="8" LineSpacing="8" VerticalAlignment="Center">
+            <local:ActionButton Content="{Binding Updates.DesktopUpdateButtonLabel}"
+                                Classes="engineering primary"
+                                IsVisible="{Binding Updates.ShowDesktopUpdateButton}"
+                                IsEnabled="{Binding Updates.CanStartUpdateAction}"
+                                IsBusy="{Binding Updates.IsUpdatingDesktop}"
+                                Click="OnUpdateDesktopClick" />
+          </WrapPanel>
+        </Grid>
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <!-- Network Data (IPSet & Hosts) -->
+    <local:EngineeringSection SectionPadding="20">
+      <StackPanel Spacing="10">
+        <TextBlock Text="Сетевые списки и адреса" FontSize="17" FontWeight="Medium" />
+        <TextBlock Text="IPSet — список IP-адресов для фильтрации трафика. Загрузка подготавливает список; установка выполняется кнопкой «Применить IPSet»."
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <TextBlock Text="{Binding Updates.IpSetPlanSummaryText}"
+                   IsVisible="{Binding Updates.HasIpSetPlan}"
+                   FontSize="12"
+                   TextWrapping="Wrap" />
+        <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+          <local:ActionButton Content="Загрузить IPSet"
+                              Classes="engineering"
+                              IsEnabled="{Binding Updates.CanFeatureAction}"
+                              IsBusy="{Binding Updates.IsPreparingIpSet}"
+                              Click="OnPrepareIpSetClick" />
+          <local:ActionButton Content="Применить IPSet"
+                              Classes="engineering"
+                              IsVisible="{Binding Updates.HasIpSetPlan}"
+                              IsEnabled="{Binding Updates.CanFeatureAction}"
+                              IsBusy="{Binding Updates.IsApplyingIpSet}"
+                              Click="OnApplyIpSetClick" />
+        </WrapPanel>
+
+        <TextBlock Text="Адреса YouTube и Discord (hosts)" FontSize="15" FontWeight="Medium" />
+        <TextBlock Text="hosts — таблица адресов сайтов в Windows. Обычно адреса запрашиваются через DNS; записи hosts задают их напрямую. Здесь можно обновить блок адресов из проекта zapret. Ваши остальные записи сохраняются. Сначала проверьте предложенные изменения."
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <WrapPanel ItemSpacing="8" LineSpacing="8">
+          <local:ActionButton Content="Показать изменения hosts"
+                              Classes="engineering"
+                              IsEnabled="{Binding Updates.CanFeatureAction}"
+                              IsBusy="{Binding Updates.IsPreviewingHosts}"
+                              Click="OnPreviewHostsClick" />
+        </WrapPanel>
+
+        <StackPanel Spacing="10" IsVisible="{Binding Updates.HasHostsPreview}">
+          <TextBlock Text="{Binding Updates.HostsPreviewStatusText}"
+                     FontSize="13"
+                     local:Tone.Foreground="{Binding Updates.HostsPreviewStatusTone}"
+                     TextWrapping="Wrap" />
+          <TextBlock Text="{Binding Updates.HostsChangeSummaryText}"
+                     IsVisible="{Binding Updates.ShowHostsChangeSummary}"
+                     FontSize="13"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+          <Expander Header="Сравнить текст до и после" HorizontalAlignment="Stretch">
+            <TabControl>
+              <TabItem>
+                <TabItem.Header>
+                  <TextBlock Text="Сейчас" FontSize="13" />
+                </TabItem.Header>
+                <TextBox Text="{Binding Updates.HostsCurrentContent, Mode=OneWay}"
+                         IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                         Height="180"
+                         Background="{DynamicResource Engineering.active}"
+                         Foreground="{DynamicResource Engineering.text}"
+                         FontFamily="{StaticResource Engineering.Font}" />
+              </TabItem>
+              <TabItem>
+                <TabItem.Header>
+                  <TextBlock Text="После изменения" FontSize="13" />
+                </TabItem.Header>
+                <TextBox Text="{Binding Updates.HostsProposedContent, Mode=OneWay}"
+                         IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                         Height="180"
+                         Background="{DynamicResource Engineering.active}"
+                         Foreground="{DynamicResource Engineering.text}"
+                         FontFamily="{StaticResource Engineering.Font}" />
+              </TabItem>
+            </TabControl>
+          </Expander>
+          <TextBlock Text="Для применения остановите Zapret и службу. Исходный hosts будет сохранён отдельно перед записью; нужны права администратора."
+                     IsVisible="{Binding Updates.ShowHostsChangeSummary}"
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+          <local:ActionButton Content="Применить изменения hosts"
+                              Classes="engineering primary"
+                              HorizontalAlignment="Left"
+                              IsEnabled="{Binding Updates.CanApplyHosts}"
+                              IsBusy="{Binding Updates.IsApplyingHosts}"
+                              ToolTip.Tip="{Binding Updates.HostsApplyTip}"
+                              Click="OnApplyHostsClick" />
+        </StackPanel>
+
+        <StackPanel Spacing="10" IsVisible="{Binding Updates.HasHostsResult}">
+          <TextBlock Text="{Binding Updates.HostsResultSummary}"
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.good}"
+                     TextWrapping="Wrap" />
+          <TextBlock Text="Записи установлены. Перезапустите браузер и проверьте соединение на главной странице. Другие замечания диагностики проверяются отдельно."
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <!-- Backups and Recovery -->
+    <local:EngineeringSection SectionPadding="20">
+      <StackPanel Spacing="10">
+        <TextBlock Text="Резервные копии и перенос данных" FontSize="17" FontWeight="Medium" />
+        <TextBlock Text="Копии сохраняют настройки, списки, фильтры и payload. До 10 новых автокопий без дублей; ручные и прежние архивы сохраняются. Обычное сохранение настроек копию не создаёт."
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <TextBlock Text="Восстановление и импорт новую копию не создают. При необходимости сохраните текущие данные кнопкой «Создать копию». Отсутствующие данные и пустые пользовательские списки в архиве не стирают ваши текущие записи."
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <StackPanel Spacing="10" IsVisible="{Binding SettingsVm.RecoveryRequired}">
+          <TextBlock Text="IPSet требует восстановления. Выберите исправную копию или импортируйте ZIP и подтвердите восстановление. Новая резервная копия автоматически не создаётся. До завершения запуск Zapret заблокирован."
+                     FontSize="13"
+                     Foreground="{DynamicResource Engineering.warn}"
+                     TextWrapping="Wrap" />
+          <CheckBox Classes="engineering"
+                    Content="Подтверждаю восстановление данных из выбранной копии"
+                    IsChecked="{Binding SettingsVm.RecoveryConsent, Mode=TwoWay}" />
+        </StackPanel>
+        <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+          <local:ActionButton Content="Создать копию"
+                              Classes="engineering"
+                              IsEnabled="{Binding SettingsVm.CanFeatureAction}"
+                              IsBusy="{Binding SettingsVm.IsCreatingBackup}"
+                              Click="OnCreateBackupClick" />
+          <local:ActionButton Content="Экспорт ZIP"
+                              Classes="engineering"
+                              IsEnabled="{Binding SettingsVm.CanFeatureAction}"
+                              IsBusy="{Binding SettingsVm.IsExporting}"
+                              Click="OnExportZipClick" />
+          <local:ActionButton Content="Импорт ZIP"
+                              Classes="engineering"
+                              IsEnabled="{Binding SettingsVm.CanFeatureAction}"
+                              IsBusy="{Binding SettingsVm.IsImporting}"
+                              Click="OnImportZipClick" />
+        </WrapPanel>
+        <ComboBox Classes="engineering"
+                  HorizontalAlignment="Stretch"
+                  ItemsSource="{Binding SettingsVm.Backups}"
+                  SelectedItem="{Binding SettingsVm.SelectedBackup, Mode=TwoWay}">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="core:UserDataBackupInfo">
+              <TextBlock Text="{Binding Converter={x:Static local:BackupDisplayConverter.Instance}}" FontSize="12" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <local:ActionButton Content="Восстановить выбранную копию"
+                            Classes="engineering"
+                            HorizontalAlignment="Left"
+                            IsEnabled="{Binding SettingsVm.CanFeatureAction}"
+                            IsBusy="{Binding SettingsVm.IsRestoringBackup}"
+                            Click="OnRestoreBackupClick" />
+        <TextBlock Text="Резервных копий пока нет"
+                   IsVisible="{Binding SettingsVm.HasNoBackups}"
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}" />
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <!-- Fake Payloads -->
+    <local:EngineeringSection SectionPadding="20">
+      <StackPanel Spacing="10">
+        <TextBlock Text="Активные fake payloads" FontSize="17" FontWeight="Medium" />
+        <TextBlock Text="Выберите файл из комплекта zapret. Изменение начнёт действовать после перезапуска стратегии."
+                   FontSize="12"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+        <ComboBox Width="280"
+                  Classes="engineering"
+                  HorizontalAlignment="Left"
+                  ItemsSource="{Binding SettingsVm.FakePayloads}"
+                  SelectedItem="{Binding SettingsVm.SelectedFakePayload, Mode=TwoWay}" />
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <local:ActionButton Content="Применить для Discord"
+                              Classes="engineering"
+                              IsEnabled="{Binding SettingsVm.CanFeatureAction}"
+                              IsBusy="{Binding SettingsVm.IsReplacingDiscordFake}"
+                              Click="OnReplaceDiscordFakeClick" />
+          <local:ActionButton Content="Применить для игр"
+                              Classes="engineering"
+                              IsEnabled="{Binding SettingsVm.CanFeatureAction}"
+                              IsBusy="{Binding SettingsVm.IsReplacingGameFake}"
+                              Click="OnReplaceGameFakeClick" />
+        </StackPanel>
+        <StackPanel Spacing="10" IsVisible="{Binding SettingsVm.ShowPayloadRecoverySection}">
+          <TextBlock Text="Если после замены связь стала хуже, можно вернуть сохранённый исходный файл. Сначала остановите Zapret и службу."
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+          <ItemsControl ItemsSource="{Binding SettingsVm.RestorablePayloads}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="local:RestorablePayloadItem">
+                <local:ActionButton Content="{Binding ButtonLabel}"
+                                    Classes="engineering"
+                                    IsEnabled="{Binding $parent[local:SettingsView].((local:MainViewModel)DataContext).SettingsVm.CanFeatureAction}"
+                                    Click="OnRestorePayloadClick" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </StackPanel>
+    </local:EngineeringSection>
+
+    <!-- Credits -->
+    <local:EngineeringSection SectionPadding="20">
+      <StackPanel Spacing="8">
+        <TextBlock Text="Авторы исходных проектов" FontSize="17" FontWeight="Medium" />
+        <WrapPanel Orientation="Horizontal">
+          <TextBlock Text="bol-van — автор zapret: " FontSize="14" VerticalAlignment="Center" />
+          <Button Classes="engineering inline-link"
+                  Tag="https://github.com/bol-van/zapret"
+                  Click="OnOpenAuthorLinkClick">
+            <TextBlock Text="github.com/bol-van/zapret" FontSize="14" TextDecorations="Underline" />
+          </Button>
+        </WrapPanel>
+        <WrapPanel Orientation="Horizontal">
+          <TextBlock Text="Flowseal — автор Windows-сборки zapret-discord-youtube: " FontSize="14" VerticalAlignment="Center" />
+          <Button Classes="engineering inline-link"
+                  Tag="https://github.com/Flowseal/zapret-discord-youtube"
+                  Click="OnOpenAuthorLinkClick">
+            <TextBlock Text="github.com/Flowseal/zapret-discord-youtube" FontSize="14" TextDecorations="Underline" />
+          </Button>
+        </WrapPanel>
+        <WrapPanel Orientation="Horizontal">
+          <TextBlock Text="Flowseal — автор оригинального TG WS Proxy (адаптация на C#): " FontSize="14" VerticalAlignment="Center" />
+          <Button Classes="engineering inline-link"
+                  Tag="https://github.com/Flowseal/tg-ws-proxy"
+                  Click="OnOpenAuthorLinkClick">
+            <TextBlock Text="github.com/Flowseal/tg-ws-proxy" FontSize="14" TextDecorations="Underline" />
+          </Button>
+        </WrapPanel>
+        <WrapPanel Orientation="Horizontal">
+          <TextBlock Text="fecset — автор Zapret Desktop: " FontSize="14" VerticalAlignment="Center" />
+          <Button Classes="engineering inline-link"
+                  Tag="https://github.com/fecset/zapret-desktop"
+                  Click="OnOpenAuthorLinkClick">
+            <TextBlock Text="github.com/fecset/zapret-desktop" FontSize="14" TextDecorations="Underline" />
+          </Button>
+        </WrapPanel>
+      </StackPanel>
+    </local:EngineeringSection>
+  </StackPanel>
+</UserControl>

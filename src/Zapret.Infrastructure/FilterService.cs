@@ -2,9 +2,28 @@ using Zapret.Core;
 
 namespace Zapret.Infrastructure;
 
-public sealed class FilterService(IZapretDistribution distribution) : IFilterService
+public sealed class FilterService : IFilterService
 {
+    private readonly IZapretDistribution distribution;
+    private readonly Func<string, CancellationToken, Task<string>> readText;
+    private readonly SemaphoreSlim ipSetCacheLock = new(1, 1);
+    private (IpSetFileStamp Stamp, IpSetMode Mode)? cachedIpSet;
+
+    private readonly record struct IpSetFileStamp(bool Exists, long Length, long LastWriteTimeUtcTicks);
+
+    public FilterService(IZapretDistribution distribution)
+        : this(distribution, File.ReadAllTextAsync)
+    {
+    }
+
+    internal FilterService(IZapretDistribution distribution, Func<string, CancellationToken, Task<string>> readText)
+    {
+        this.distribution = distribution ?? throw new ArgumentNullException(nameof(distribution));
+        this.readText = readText ?? throw new ArgumentNullException(nameof(readText));
+    }
+
     private string GameFile => Path.Combine(distribution.Root, "utils", "game_filter.enabled");
+    private string YoutubeWsFile => Path.Combine(distribution.Root, "utils", "youtube_ws.enabled");
     private string IpSetFile => Path.Combine(distribution.ListsDirectory, "ipset-all.txt");
     private string BackupFile => IpSetFile + ".backup";
 
@@ -39,11 +58,20 @@ public sealed class FilterService(IZapretDistribution distribution) : IFilterSer
     }
     public static bool ValidPorts(string value) => FilterRules.ValidPorts(value);
 
-    public async Task SetFiltersAsync(GameFilterSettings game, IpSetMode mode, CancellationToken cancellationToken = default)
+    public Task SetFiltersAsync(GameFilterSettings game, IpSetMode mode, CancellationToken cancellationToken = default) =>
+        SetFiltersCoreAsync(game, mode, youtubeWs: null, cancellationToken);
+
+    public Task SetFiltersAsync(GameFilterSettings game, IpSetMode mode, YoutubeWsMode youtubeWs, CancellationToken cancellationToken = default) =>
+        SetFiltersCoreAsync(game, mode, youtubeWs, cancellationToken);
+
+    private async Task SetFiltersCoreAsync(GameFilterSettings game, IpSetMode mode, YoutubeWsMode? youtubeWs, CancellationToken cancellationToken)
     {
         FilterRules.Validate(game, mode);
+        var files = youtubeWs.HasValue
+            ? new[] { GameFile, IpSetFile, BackupFile, YoutubeWsFile }
+            : new[] { GameFile, IpSetFile, BackupFile };
         var before = new Dictionary<string, byte[]?>();
-        foreach (var file in new[] { GameFile, IpSetFile, BackupFile })
+        foreach (var file in files)
         {
             DataProtectionPaths.RequireSafe(distribution.Root, file);
             before[file] = File.Exists(file) ? await File.ReadAllBytesAsync(file, cancellationToken) : null;
@@ -52,6 +80,7 @@ public sealed class FilterService(IZapretDistribution distribution) : IFilterSer
         {
             await SetIpSetModeAsync(mode, cancellationToken);
             await SetGameFilterAsync(game, cancellationToken);
+            if (youtubeWs.HasValue) await SetYoutubeWsModeAsync(youtubeWs.Value, cancellationToken);
         }
         catch (Exception failure)
         {
@@ -67,14 +96,117 @@ public sealed class FilterService(IZapretDistribution distribution) : IFilterSer
                 }
                 catch (Exception rollback) { failures.Add(rollback); }
             }
+            InvalidateIpSetCache();
             if (failures.Count > 1) throw new AggregateException("Не удалось полностью вернуть прежние фильтры. Используйте резервную копию.", failures);
             throw;
         }
     }
+
+    public async Task<YoutubeWsMode> GetYoutubeWsModeAsync(CancellationToken cancellationToken = default)
+    {
+        if (!File.Exists(YoutubeWsFile)) return YoutubeWsMode.WsDisorder;
+        foreach (var line in await File.ReadAllLinesAsync(YoutubeWsFile, cancellationToken))
+        {
+            var trimmed = line.Trim().TrimStart('\uFEFF');
+            if (!trimmed.StartsWith("mode=", StringComparison.OrdinalIgnoreCase)) continue;
+            var raw = trimmed[5..].Trim();
+            if (string.IsNullOrEmpty(raw)) return YoutubeWsMode.WsDisorder;
+            return TryParseYoutubeWsMode(raw, out var parsed) ? parsed : YoutubeWsMode.WsDisorder;
+        }
+        return YoutubeWsMode.WsDisorder;
+    }
+
+    public Task SetYoutubeWsModeAsync(YoutubeWsMode mode, CancellationToken cancellationToken = default) =>
+        AtomicFiles.WriteTextAsync(YoutubeWsFile, $"mode={FormatYoutubeWsMode(mode)}\n", cancellationToken);
+
+    public static bool TryParseYoutubeWsMode(string? value, out YoutubeWsMode mode)
+    {
+        switch (value?.Trim().ToLowerInvariant())
+        {
+            case "disabled": mode = YoutubeWsMode.Disabled; return true;
+            case "ws-disorder": mode = YoutubeWsMode.WsDisorder; return true;
+            case "ws-disorder2": mode = YoutubeWsMode.WsDisorder2; return true;
+            case "ws-fake": mode = YoutubeWsMode.WsFake; return true;
+            default: mode = YoutubeWsMode.WsDisorder; return false;
+        }
+    }
+
+    public static string FormatYoutubeWsMode(YoutubeWsMode mode) => mode switch
+    {
+        YoutubeWsMode.Disabled => "disabled",
+        YoutubeWsMode.WsDisorder => "ws-disorder",
+        YoutubeWsMode.WsDisorder2 => "ws-disorder2",
+        YoutubeWsMode.WsFake => "ws-fake",
+        _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported YouTube WS mode.")
+    };
     public async Task<IpSetMode> GetIpSetModeAsync(CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(IpSetFile)) return IpSetMode.None;
-        var text = await File.ReadAllTextAsync(IpSetFile, cancellationToken);
+        await ipSetCacheLock.WaitAsync(cancellationToken);
+        try
+        {
+            var stamp = GetIpSetFileStamp();
+            if (cachedIpSet is { } entry && entry.Stamp == stamp)
+                return entry.Mode;
+
+            var mode = stamp.Exists
+                ? ParseIpSetMode(await readText(IpSetFile, cancellationToken))
+                : IpSetMode.None;
+            cachedIpSet = (stamp, mode);
+            return mode;
+        }
+        finally
+        {
+            ipSetCacheLock.Release();
+        }
+    }
+    public async Task SetIpSetModeAsync(IpSetMode mode, CancellationToken cancellationToken = default)
+    {
+        var current = await GetIpSetModeAsync(cancellationToken);
+        if (current == mode) return;
+        if (current == IpSetMode.Loaded)
+        {
+            var original = await File.ReadAllTextAsync(IpSetFile, cancellationToken);
+            await AtomicFiles.WriteTextAsync(BackupFile, original, cancellationToken);
+        }
+        string nextText;
+        if (mode == IpSetMode.Loaded)
+        {
+            if (!File.Exists(BackupFile)) throw new InvalidOperationException("IPSet backup is missing; update the upstream list first.");
+            nextText = await File.ReadAllTextAsync(BackupFile, cancellationToken);
+        }
+        else
+        {
+            nextText = mode == IpSetMode.None ? "203.0.113.113/32\n" : "";
+        }
+        await AtomicFiles.WriteTextAsync(IpSetFile, nextText, cancellationToken);
+        await ipSetCacheLock.WaitAsync(CancellationToken.None);
+        try
+        {
+            cachedIpSet = (GetIpSetFileStamp(), ParseIpSetMode(nextText));
+        }
+        finally
+        {
+            ipSetCacheLock.Release();
+        }
+    }
+
+    private IpSetFileStamp GetIpSetFileStamp()
+    {
+        var info = new FileInfo(IpSetFile);
+        return info.Exists
+            ? new IpSetFileStamp(true, info.Length, info.LastWriteTimeUtc.Ticks)
+            : new IpSetFileStamp(false, 0, 0);
+    }
+
+    private void InvalidateIpSetCache()
+    {
+        ipSetCacheLock.Wait();
+        try { cachedIpSet = null; }
+        finally { ipSetCacheLock.Release(); }
+    }
+
+    private static IpSetMode ParseIpSetMode(string text)
+    {
         using var reader = new StringReader(text);
         var placeholder = false;
         while (reader.ReadLine() is { } line)
@@ -86,21 +218,5 @@ public sealed class FilterService(IZapretDistribution distribution) : IFilterSer
             placeholder = true;
         }
         return placeholder ? IpSetMode.None : IpSetMode.Any;
-    }
-    public async Task SetIpSetModeAsync(IpSetMode mode, CancellationToken cancellationToken = default)
-    {
-        var current = await GetIpSetModeAsync(cancellationToken);
-        if (current == mode) return;
-        if (current == IpSetMode.Loaded)
-        {
-            var original = await File.ReadAllTextAsync(IpSetFile, cancellationToken);
-            await AtomicFiles.WriteTextAsync(BackupFile, original, cancellationToken);
-        }
-        if (mode == IpSetMode.Loaded)
-        {
-            if (!File.Exists(BackupFile)) throw new InvalidOperationException("IPSet backup is missing; update the upstream list first.");
-            await AtomicFiles.WriteTextAsync(IpSetFile, await File.ReadAllTextAsync(BackupFile, cancellationToken), cancellationToken);
-        }
-        else await AtomicFiles.WriteTextAsync(IpSetFile, mode == IpSetMode.None ? "203.0.113.113/32\n" : "", cancellationToken);
     }
 }

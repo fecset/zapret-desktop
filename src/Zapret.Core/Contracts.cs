@@ -15,6 +15,7 @@ public sealed record ZapretStatus(ZapretRunState State, int? ProcessId, DateTime
 public enum GameFilterMode { Disabled, All, Tcp, Udp }
 public sealed record GameFilterSettings(GameFilterMode Mode, string TcpPorts, string UdpPorts);
 public enum IpSetMode { None, Loaded, Any }
+public enum YoutubeWsMode { Disabled, WsDisorder, WsDisorder2, WsFake }
 public sealed class DesktopSettings
 {
     public string? SelectedStrategyId { get; set; }
@@ -73,6 +74,13 @@ public interface IFilterService
     Task SetGameFilterAsync(GameFilterSettings value, CancellationToken cancellationToken = default);
     Task<IpSetMode> GetIpSetModeAsync(CancellationToken cancellationToken = default);
     Task SetIpSetModeAsync(IpSetMode mode, CancellationToken cancellationToken = default);
+    Task<YoutubeWsMode> GetYoutubeWsModeAsync(CancellationToken cancellationToken = default) => Task.FromResult(YoutubeWsMode.WsDisorder);
+    Task SetYoutubeWsModeAsync(YoutubeWsMode mode, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    async Task SetFiltersAsync(GameFilterSettings game, IpSetMode mode, YoutubeWsMode youtubeWs, CancellationToken cancellationToken = default)
+    {
+        await SetFiltersAsync(game, mode, cancellationToken);
+        await SetYoutubeWsModeAsync(youtubeWs, cancellationToken);
+    }
 }
 public interface IServiceManager
 {

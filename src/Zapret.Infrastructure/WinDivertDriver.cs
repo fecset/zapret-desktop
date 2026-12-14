@@ -71,10 +71,23 @@ internal sealed class WinDivertDriver
         new($"Zapret остановлен, но не удалось {action} {name} (код {code}). " +
             (code == 5 ? "Нужны права администратора. " : "Закройте другие приложения, использующие WinDivert, и повторите остановку. ") + output.Trim());
 
-    private static bool HasWinws()
+    internal static bool HasWinws() => HasWinws(Process.GetProcessesByName);
+
+    internal static bool HasWinws(Func<string, Process[]> getProcessesByName)
     {
-        var processes = Process.GetProcessesByName("winws");
-        try { return processes.Length > 0; }
-        finally { foreach (var process in processes) process.Dispose(); }
+        ArgumentNullException.ThrowIfNull(getProcessesByName);
+        foreach (var name in new[] { "winws", "winws2" })
+        {
+            var processes = getProcessesByName(name);
+            try
+            {
+                if (processes.Length > 0) return true;
+            }
+            finally
+            {
+                foreach (var process in processes) process?.Dispose();
+            }
+        }
+        return false;
     }
 }

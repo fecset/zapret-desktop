@@ -1,0 +1,120 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Zapret.Desktop"
+             x:Class="Zapret.Desktop.ListsView"
+             x:DataType="local:ListsViewModel">
+  <Grid RowDefinitions="Auto,*">
+    <StackPanel Spacing="24">
+      <StackPanel Spacing="8" Margin="0,0,0,8">
+        <TextBlock Text="Списки" FontSize="27" FontWeight="Medium" Height="40" />
+        <TextBlock Text="Просматривайте и редактируйте домены и IP-адреса в файлах zapret."
+                   FontSize="13" MinHeight="20"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+      </StackPanel>
+
+      <local:EngineeringSection SectionPadding="16" IsVisible="{Binding IsRestricted}">
+        <StackPanel Spacing="8">
+          <TextBlock Text="{Binding StrategyTestRestriction}"
+                     FontSize="13"
+                     Foreground="{DynamicResource Engineering.warn}"
+                     TextWrapping="Wrap" />
+          <TextBlock Text="Тест сам запускает движок и временно меняет IPSet. После завершения эти действия снова станут доступны."
+                     FontSize="13"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+          <local:ActionButton Content="Перейти к автоподбору"
+                              Classes="engineering"
+                              HorizontalAlignment="Left"
+                              Click="OnGoToStrategiesClick" />
+        </StackPanel>
+      </local:EngineeringSection>
+
+      <local:EngineeringSection SectionPadding="20" IsVisible="{Binding !HasFiles}">
+        <TextBlock Text="Файлы .txt в папке zapret/lists не найдены. Проверьте комплект zapret."
+                   FontSize="14"
+                   Foreground="{DynamicResource Engineering.warn}"
+                   TextWrapping="Wrap" />
+      </local:EngineeringSection>
+
+      <local:EngineeringSection SectionPadding="20"
+                                IsVisible="{Binding HasFiles}"
+                                IsEnabled="{Binding !IsRestricted}">
+        <StackPanel Spacing="13">
+          <TextBlock Text="Выберите файл" FontSize="16" FontWeight="Medium" />
+          <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+            <ComboBox AutomationProperties.AutomationId="ListFile"
+                      Width="235"
+                      Classes="engineering"
+                      ItemsSource="{Binding ListFiles}"
+                      SelectedItem="{Binding SelectedListFile, Mode=TwoWay}" />
+            <TextBox AutomationProperties.AutomationId="ListQuery"
+                     Width="245"
+                     Classes="engineering"
+                     PlaceholderText="Найти домен или IP-адрес"
+                     Text="{Binding SearchQuery, Mode=TwoWay}" />
+            <local:ActionButton Content="Найти"
+                                Classes="engineering primary"
+                                IsBusy="{Binding IsSearching}"
+                                Click="OnSearchClick" />
+            <local:ActionButton Content="Открыть папку"
+                                Classes="engineering"
+                                Click="OnOpenFolderClick" />
+          </WrapPanel>
+          <TextBlock Text="{Binding ShownCountText}"
+                     FontSize="13"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </local:EngineeringSection>
+
+      <local:EngineeringSection SectionPadding="20"
+                                IsVisible="{Binding HasFiles}"
+                                IsEnabled="{Binding !IsRestricted}">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{Binding EditorTitle}" FontSize="16" FontWeight="Medium" />
+          <TextBlock Text="Чтобы удалить запись, выберите строку в списке ниже. Изменения вступят в силу после перезапуска Zapret."
+                     FontSize="13"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+          <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+            <TextBox AutomationProperties.AutomationId="ListEntry"
+                     Width="280"
+                     Classes="engineering"
+                     PlaceholderText="{Binding EntryPlaceholder}"
+                     Text="{Binding EntryDraft, Mode=TwoWay}" />
+            <local:ActionButton Content="{Binding AddButtonLabel}"
+                                Classes="engineering primary"
+                                IsEnabled="{Binding CanEditEntry}"
+                                IsBusy="{Binding IsAdding}"
+                                Click="OnAddClick" />
+            <local:ActionButton Content="Удалить выбранное"
+                                Classes="engineering danger"
+                                IsEnabled="{Binding CanEditEntry}"
+                                IsBusy="{Binding IsRemoving}"
+                                Click="OnRemoveClick" />
+          </WrapPanel>
+        </StackPanel>
+      </local:EngineeringSection>
+    </StackPanel>
+
+    <local:EngineeringSection Grid.Row="1"
+                              Margin="0,18,0,0"
+                              SectionPadding="20"
+                              IsVisible="{Binding HasFiles}">
+      <Grid>
+        <ListBox ItemsSource="{Binding ListLines}"
+                 IsVisible="{Binding !IsRestricted}"
+                 IsEnabled="{Binding !IsRestricted}"
+                 Background="{DynamicResource Engineering.surface}"
+                 Foreground="{DynamicResource Engineering.text}"
+                 SelectionChanged="OnLineSelected" />
+        <TextBlock Text="Содержимое списка временно скрыто. Оно загрузится автоматически после завершения или отмены автоподбора."
+                   IsVisible="{Binding IsRestricted}"
+                   FontSize="13"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+      </Grid>
+    </local:EngineeringSection>
+  </Grid>
+</UserControl>

@@ -1,0 +1,41 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Zapret.Desktop"
+             x:Class="Zapret.Desktop.LogsView"
+             x:DataType="local:DiagnosticsViewModel">
+  <Grid RowDefinitions="Auto,*">
+    <StackPanel Spacing="24">
+      <StackPanel Spacing="8" Margin="0,0,0,8">
+        <TextBlock Text="Логи" FontSize="27" FontWeight="Medium" Height="40" />
+        <TextBlock Text="Новые события отображаются сверху."
+                   FontSize="13" MinHeight="20"
+                   Foreground="{DynamicResource Engineering.secondary}"
+                   TextWrapping="Wrap" />
+      </StackPanel>
+
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <ComboBox Width="125"
+                  Classes="engineering"
+                  ItemsSource="{Binding LogLevels}"
+                  SelectedItem="{Binding LogLevelFilter, Mode=TwoWay}" />
+        <local:ActionButton Content="Копировать"
+                            Classes="engineering"
+                            Click="OnCopyClick" />
+        <local:ActionButton Content="Сохранить"
+                            Classes="engineering"
+                            Click="OnSaveClick" />
+        <local:ActionButton Content="Очистить"
+                            Classes="engineering danger"
+                            Click="OnClearClick" />
+      </StackPanel>
+    </StackPanel>
+
+    <local:EngineeringSection Grid.Row="1" Margin="0,18,0,0" SectionPadding="20">
+      <ListBox ItemsSource="{Binding FilteredLogs}"
+               Background="{DynamicResource Engineering.surface}"
+               Foreground="{DynamicResource Engineering.text}"
+               BorderThickness="0"
+               FontFamily="{StaticResource Engineering.Font}" />
+    </local:EngineeringSection>
+  </Grid>
+</UserControl>

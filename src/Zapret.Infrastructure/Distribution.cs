@@ -46,6 +46,20 @@ public sealed class ZapretDistribution(string root) : IZapretDistribution
         
         foreach (var file in new[] { "bin/cygwin1.dll", "bin/WinDivert.dll", "bin/WinDivert64.sys", "service.bat", "lists/list-general.txt" })
             if (!File.Exists(Path.Combine(Root, file))) missing.Add(file);
+        if (engineExe is not null && Path.GetFileName(engineExe).Equals("winws2.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            var luaDir = Path.Combine(Root, "lua");
+            if (!Directory.Exists(luaDir))
+            {
+                missing.Add("lua/");
+            }
+            else
+            {
+                foreach (var script in new[] { "lua/blobs.lua", "lua/zapret-lib.lua", "lua/zapret-antidpi.lua",
+                    "lua/wssize-compensate.lua", "lua/wssize-retry.lua" })
+                    if (!File.Exists(Path.Combine(Root, script))) missing.Add(script);
+            }
+        }
         if (!Directory.Exists(ListsDirectory)) missing.Add("lists/");
         if (!Directory.Exists(Root) || !Directory.EnumerateFiles(Root, "general*.bat").Any()) missing.Add("general*.bat");
         return missing;

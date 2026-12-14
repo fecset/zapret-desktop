@@ -1,10 +1,13 @@
 using Zapret.Core;
+using System.ComponentModel;
 using System.Net;
 using System.Diagnostics;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace Zapret.Infrastructure;
 
@@ -308,36 +311,170 @@ internal sealed class WindowsDiagnosticSystemProbe : IDiagnosticSystemProbe
         return Task.FromResult<IReadOnlyList<string>>(result);
     }
 
-    public async Task<string?> GetCommandLineAsync(int processId, CancellationToken cancellationToken)
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const int ProcessCommandLineInformation = 60;
+    private const uint MaxCommandLineBufferBytes = 1024 * 1024;
+    private const int ErrorAccessDenied = 5;
+    private const int ErrorGenFailure = 31;
+    private const int ErrorInvalidParameter = 87;
+    private const int ErrorInsufficientBuffer = 122;
+    private const int ErrorPartialCopy = 299;
+    private const int StatusSuccess = 0;
+    private const int StatusBufferOverflow = unchecked((int)0x80000005);
+    private const int StatusInfoLengthMismatch = unchecked((int)0xC0000004);
+    private const int StatusAccessDenied = unchecked((int)0xC0000022);
+    private const int StatusBufferTooSmall = unchecked((int)0xC0000023);
+    private const int StatusProcessIsTerminating = unchecked((int)0xC000010A);
+    private const int StatusNotFound = unchecked((int)0xC0000225);
+
+    private static readonly IReadOnlySet<string> DefaultAllowedProcessNames =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "winws", "winws2" };
+
+    public Task<string?> GetCommandLineAsync(int processId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(ReadProcessCommandLine(processId));
+    }
+
+    internal static string? ReadProcessCommandLine(int processId, IReadOnlySet<string>? allowedProcessNames = null)
     {
         if (processId <= 0) throw new ArgumentOutOfRangeException(nameof(processId));
-        var script = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding; " +
-            $"Get-CimInstance -ClassName Win32_Process -Filter \"ProcessId = {processId.ToString(System.Globalization.CultureInfo.InvariantCulture)} AND (Name = 'winws.exe' OR Name = 'winws2.exe')\" -ErrorAction Stop | Select-Object -ExpandProperty CommandLine";
-        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+
+        using var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle.IsInvalid)
         {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) })
-            info.ArgumentList.Add(arg);
-        using var helper = Process.Start(info) ?? throw new IOException("Не удалось прочитать командную строку процесса.");
-        try
-        {
-            var output = helper.StandardOutput.ReadToEndAsync(cancellationToken);
-            var error = helper.StandardError.ReadToEndAsync(cancellationToken);
-            await helper.WaitForExitAsync(cancellationToken);
-            if (helper.ExitCode != 0) throw new IOException("CIM не смог прочитать параметры процесса: " + await error);
-            return (await output).Trim();
+            var error = Marshal.GetLastPInvokeError();
+            if (error == ErrorInvalidParameter) return null;
+            throw new Win32Exception(error);
         }
-        finally
+
+        var imagePath = QueryProcessImagePath(handle);
+        if (imagePath is null) return null;
+        var processName = Path.GetFileNameWithoutExtension(imagePath);
+        var allowed = allowedProcessNames ?? DefaultAllowedProcessNames;
+        if (!allowed.Contains(processName) &&
+            !allowed.Any(name => string.Equals(name, processName, StringComparison.OrdinalIgnoreCase)))
         {
-            if (!helper.HasExited)
+            return null;
+        }
+
+        var status = NtQueryInformationProcess(handle, ProcessCommandLineInformation, IntPtr.Zero, 0, out var returnLength);
+        if (status is StatusProcessIsTerminating or StatusNotFound) return null;
+        if (status == StatusAccessDenied) throw new Win32Exception(ErrorAccessDenied);
+        if (status != StatusSuccess && status is not (StatusInfoLengthMismatch or StatusBufferOverflow or StatusBufferTooSmall))
+            throw new Win32Exception($"Не удалось запросить размер командной строки процесса (NTSTATUS 0x{status:X8}).");
+
+        var headerSize = (uint)Marshal.SizeOf<UnicodeString>();
+        if (returnLength == 0) return string.Empty;
+        if (returnLength < headerSize)
+            throw new InvalidDataException("Некорректный размер буфера командной строки процесса.");
+        if (returnLength > MaxCommandLineBufferBytes)
+            throw new InvalidOperationException("Размер командной строки процесса превышает предел 1 МиБ.");
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var buffer = Marshal.AllocHGlobal((int)returnLength);
+            try
             {
-                helper.Kill(entireProcessTree: true);
-                await helper.WaitForExitAsync();
+                status = NtQueryInformationProcess(handle, ProcessCommandLineInformation, buffer, returnLength, out var actualLength);
+                if (status is StatusProcessIsTerminating or StatusNotFound) return null;
+                if (status == StatusAccessDenied) throw new Win32Exception(ErrorAccessDenied);
+                if (status is StatusInfoLengthMismatch or StatusBufferOverflow or StatusBufferTooSmall &&
+                    actualLength > returnLength && actualLength <= MaxCommandLineBufferBytes)
+                {
+                    returnLength = actualLength;
+                    continue;
+                }
+                if (status != StatusSuccess)
+                    throw new Win32Exception($"Не удалось прочитать командную строку процесса (NTSTATUS 0x{status:X8}).");
+
+                var effectiveLength = actualLength > 0 ? actualLength : returnLength;
+                if (effectiveLength > returnLength)
+                    throw new InvalidDataException("Некорректный размер возвращённого буфера командной строки процесса.");
+
+                return DecodeCommandLineBuffer(buffer, effectiveLength);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
             }
         }
+
+        throw new InvalidOperationException("Не удалось выделить буфер достаточного размера для командной строки процесса.");
     }
+
+    internal static string DecodeCommandLineBuffer(IntPtr buffer, uint bufferLength)
+    {
+        var headerSize = Marshal.SizeOf<UnicodeString>();
+        if (buffer == IntPtr.Zero || bufferLength < (uint)headerSize)
+            throw new InvalidDataException("Некорректный буфер командной строки процесса.");
+
+        var unicode = Marshal.PtrToStructure<UnicodeString>(buffer);
+        if (unicode.Length == 0) return string.Empty;
+        if ((unicode.Length & 1) != 0)
+            throw new InvalidDataException("Некорректная длина UNICODE_STRING командной строки процесса.");
+
+        var bufStart = buffer.ToInt64();
+        var bufEnd = bufStart + bufferLength;
+        var strStart = unicode.Buffer.ToInt64();
+        var strEnd = strStart + unicode.Length;
+        if (unicode.Buffer == IntPtr.Zero || strStart < bufStart + headerSize || strEnd > bufEnd || strEnd < strStart)
+            throw new InvalidDataException("Указатель командной строки процесса выходит за пределы буфера.");
+
+        return Marshal.PtrToStringUni(unicode.Buffer, unicode.Length / 2)?.Trim() ?? string.Empty;
+    }
+
+    private static string? QueryProcessImagePath(SafeProcessHandle handle)
+    {
+        uint capacity = 1024;
+        while (true)
+        {
+            var buffer = new char[capacity];
+            var size = capacity;
+            if (QueryFullProcessImageNameW(handle, 0, buffer, ref size))
+                return new string(buffer, 0, (int)size);
+
+            var error = Marshal.GetLastPInvokeError();
+            if (error == ErrorInsufficientBuffer && capacity < 32768)
+            {
+                capacity *= 2;
+                continue;
+            }
+            if (error is ErrorInvalidParameter or ErrorGenFailure or ErrorPartialCopy)
+                return null;
+            throw new Win32Exception(error);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct UnicodeString
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(
+        uint desiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritHandle,
+        uint processId);
+
+    [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameW(
+        SafeProcessHandle process,
+        uint flags,
+        [Out] char[] exeName,
+        ref uint size);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        SafeProcessHandle processHandle,
+        int processInformationClass,
+        IntPtr processInformation,
+        uint processInformationLength,
+        out uint returnLength);
 
     public Task<string?> GetServiceCommandLineAsync(CancellationToken cancellationToken)
     {

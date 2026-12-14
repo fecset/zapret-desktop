@@ -1,7 +1,9 @@
 using System.IO.Compression;
 using System.Diagnostics;
 using System.Net;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Zapret.Core;
@@ -35,26 +37,117 @@ public sealed class ManagedUpdateTests : IDisposable
         File.WriteAllText(HostsPath, "127.0.0.1 localhost\n192.0.2.1 my.local\n");
     }
 
-    [Theory]
-    [InlineData("list-general-user.txt")]
-    [InlineData("list-general.txt")]
-    public async Task DistributionPlanDoesNotApplyUntilRequestedAndRollbackPreservesUserFiles(string listName)
+    [Fact]
+    public async Task DistributionPlanDoesNotApplyUntilRequestedAndRollbackPreservesUserFiles()
     {
-        File.WriteAllText(Path.Combine(DistributionRoot, "lists", listName), "custom.example\n");
-        var archive = Zip(DistributionFiles());
+        Directory.CreateDirectory(Path.Combine(DistributionRoot, "bin"));
+        Directory.CreateDirectory(Path.Combine(DistributionRoot, "utils"));
+        File.WriteAllBytes(Path.Combine(DistributionRoot, "bin", "winws.exe"), Pe());
+        File.WriteAllText(Path.Combine(DistributionRoot, "general-1x.bat"), "old 1x strategy\n");
+        File.WriteAllText(Path.Combine(DistributionRoot, "lists", "list-general.txt"), "old-general.example\n");
+        File.WriteAllText(Path.Combine(DistributionRoot, "lists", "list-google.txt"), "old-google.example\n");
+        File.WriteAllText(Path.Combine(DistributionRoot, "lists", "list-exclude.txt"), "old-exclude.example\n");
+        File.WriteAllText(Path.Combine(DistributionRoot, "lists", "ipset-exclude.txt"), "198.51.100.1/32\n");
+        File.WriteAllText(Path.Combine(DistributionRoot, "lists", "list-general-user.txt"), "user.example\n");
+        File.WriteAllText(Path.Combine(DistributionRoot, "lists", "list-custom.txt"), "custom-list.example\n");
+        File.WriteAllText(Path.Combine(DistributionRoot, "lists", "ipset-custom.txt"), "203.0.113.10/32\n");
+        File.WriteAllText(Path.Combine(DistributionRoot, "utils", "game_filter.enabled"), "1\n");
+
+        var archiveFiles = DistributionFiles()
+            .Where(x => x.Item1 != "bin/winws.exe" && x.Item1 != "lists/list-general.txt")
+            .Concat([
+                ("bin/winws2.exe", Pe()),
+                ("lua/blobs.lua", Encoding.UTF8.GetBytes("-- blobs\n")),
+                ("lua/zapret-lib.lua", Encoding.UTF8.GetBytes("-- lib\n")),
+                ("lua/zapret-antidpi.lua", Encoding.UTF8.GetBytes("-- antidpi\n")),
+                ("lua/wssize-compensate.lua", Encoding.UTF8.GetBytes("-- compensate\n")),
+                ("lua/wssize-retry.lua", Encoding.UTF8.GetBytes("-- retry\n")),
+                ("lists/list-general.txt", Encoding.UTF8.GetBytes("new-general.example\n")),
+                ("lists/list-google.txt", Encoding.UTF8.GetBytes("new-google.example\n")),
+                ("lists/list-exclude.txt", Encoding.UTF8.GetBytes("new-exclude.example\n")),
+                ("lists/ipset-exclude.txt", Encoding.UTF8.GetBytes("192.0.2.0/24\n"))
+            ]);
+        var archive = Zip(archiveFiles);
         using var client = Client(archive);
         var service = Service(client);
         var plan = await service.PrepareDistributionAsync();
         Assert.Equal("1.11.0", plan.Version);
         Assert.False(File.Exists(Path.Combine(DistributionRoot, "service.bat")));
+
         var result = await service.ApplyDistributionAsync(plan);
-        Assert.True(File.Exists(Path.Combine(DistributionRoot, "bin", "winws.exe")));
-        Assert.Equal("custom.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", listName)));
-        File.WriteAllText(Path.Combine(DistributionRoot, "lists", listName), "changed.example\n");
+        Assert.True(File.Exists(Path.Combine(DistributionRoot, "bin", "winws2.exe")));
+        Assert.False(File.Exists(Path.Combine(DistributionRoot, "bin", "winws.exe")));
+        Assert.False(File.Exists(Path.Combine(DistributionRoot, "general-1x.bat")));
+        Assert.Equal("new-general.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-general.txt")));
+        Assert.Equal("new-google.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-google.txt")));
+        Assert.Equal("new-exclude.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-exclude.txt")));
+        Assert.Equal("192.0.2.0/24\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "ipset-exclude.txt")));
+        Assert.Equal("user.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-general-user.txt")));
+        Assert.Equal("custom-list.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-custom.txt")));
+        Assert.Equal("203.0.113.10/32\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "ipset-custom.txt")));
+        Assert.Equal("8.8.8.8/32\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "ipset-all.txt")));
+        Assert.Equal("1\n", File.ReadAllText(Path.Combine(DistributionRoot, "utils", "game_filter.enabled")));
+
+        File.WriteAllText(Path.Combine(DistributionRoot, "lists", "list-general-user.txt"), "changed-user.example\n");
+        File.WriteAllText(Path.Combine(DistributionRoot, "lists", "list-custom.txt"), "changed-custom.example\n");
         await service.RollbackDistributionAsync(result);
         Assert.False(File.Exists(Path.Combine(DistributionRoot, "service.bat")));
-        Assert.Equal("changed.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", listName)));
+        Assert.False(File.Exists(Path.Combine(DistributionRoot, "bin", "winws2.exe")));
+        Assert.True(File.Exists(Path.Combine(DistributionRoot, "bin", "winws.exe")));
+        Assert.True(File.Exists(Path.Combine(DistributionRoot, "general-1x.bat")));
+        Assert.Equal("old-general.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-general.txt")));
+        Assert.Equal("old-google.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-google.txt")));
+        Assert.Equal("old-exclude.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-exclude.txt")));
+        Assert.Equal("198.51.100.1/32\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "ipset-exclude.txt")));
+        Assert.Equal("changed-user.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-general-user.txt")));
+        Assert.Equal("changed-custom.example\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "list-custom.txt")));
+        Assert.Equal("203.0.113.10/32\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "ipset-custom.txt")));
         Assert.Equal("8.8.8.8/32\n", File.ReadAllText(Path.Combine(DistributionRoot, "lists", "ipset-all.txt")));
+        Assert.Equal("1\n", File.ReadAllText(Path.Combine(DistributionRoot, "utils", "game_filter.enabled")));
+    }
+
+    [Fact]
+    public async Task ManagedUpdateRequestsUseCurrentDesktopUserAgent()
+    {
+        var userAgents = new List<string>();
+        var archive = Zip(DistributionFiles());
+        var metadata = JsonSerializer.Serialize(new
+        {
+            tag_name = "1.11.0",
+            html_url = "https://github.com/Flowseal/zapret-discord-youtube/releases/tag/1.11.0",
+            assets = new[]
+            {
+                new
+                {
+                    name = "zapret-discord-youtube-1.11.0.zip",
+                    size = archive.Length,
+                    digest = "sha256:" + Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant(),
+                    browser_download_url = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/1.11.0/zapret-discord-youtube-1.11.0.zip"
+                }
+            }
+        });
+        using var client = new HttpClient(new Handler(request =>
+        {
+            userAgents.Add(request.Headers.UserAgent.ToString());
+            if (request.RequestUri!.Host == "raw.githubusercontent.com")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("1.1.1.0/24\n") };
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = request.RequestUri.Host == "api.github.com" ? new StringContent(metadata) : new ByteArrayContent(archive)
+            };
+        }));
+        var service = Service(client);
+
+        await service.PrepareDistributionAsync();
+        await service.PrepareIpSetAsync();
+
+        Assert.Equal(3, userAgents.Count);
+        Assert.All(userAgents, ua =>
+        {
+            Assert.Contains("ZapretDesktop/", ua);
+            Assert.DoesNotContain("ZapretDesktop/0.1", ua);
+            Assert.DoesNotContain("ZapretDesktop/0.2", ua);
+        });
     }
 
     [Theory]
@@ -410,6 +503,160 @@ public sealed class ManagedUpdateTests : IDisposable
         Assert.True(child.ExitCode == 0, await error);
         Assert.Equal(DesktopUpdateHelper.InstallationSecurity().GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.All),
             (await output).Trim());
+    }
+
+    [Fact]
+    public void IsProtectedSystemDirectoryIdentifiesSystemRootsWithoutFalseMatchingSiblingFolders()
+    {
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+
+        Assert.True(DesktopUpdateHelper.IsProtectedSystemDirectory(programFiles));
+        Assert.True(DesktopUpdateHelper.IsProtectedSystemDirectory(Path.Combine(programFiles, "Zapret Desktop")));
+        Assert.True(DesktopUpdateHelper.IsProtectedSystemDirectory(Path.Combine(programFiles, "Zapret Desktop") + Path.DirectorySeparatorChar));
+        Assert.True(DesktopUpdateHelper.IsProtectedSystemDirectory(Path.Combine(programFiles, "Zapret Desktop").Replace('\\', '/')));
+        if (!string.IsNullOrWhiteSpace(programFilesX86))
+        {
+            Assert.True(DesktopUpdateHelper.IsProtectedSystemDirectory(programFilesX86));
+            Assert.True(DesktopUpdateHelper.IsProtectedSystemDirectory(Path.Combine(programFilesX86, "Zapret Desktop")));
+        }
+        Assert.True(DesktopUpdateHelper.IsProtectedSystemDirectory(windows));
+        Assert.True(DesktopUpdateHelper.IsProtectedSystemDirectory(Path.Combine(windows, "Temp")));
+
+        var driveRoot = Path.GetPathRoot(programFiles)!;
+        Assert.False(DesktopUpdateHelper.IsProtectedSystemDirectory(""));
+        Assert.False(DesktopUpdateHelper.IsProtectedSystemDirectory("   "));
+        Assert.False(DesktopUpdateHelper.IsProtectedSystemDirectory(Path.Combine(driveRoot, "Program Files Portable", "Zapret")));
+        Assert.False(DesktopUpdateHelper.IsProtectedSystemDirectory(Path.Combine(driveRoot, "WindowsPortable", "Zapret")));
+        Assert.False(DesktopUpdateHelper.IsProtectedSystemDirectory(Path.Combine(root, "portable", "Zapret")));
+    }
+
+    [Fact]
+    public void GetJobRootParentPlacesHelperDirectoryOutsideProgramFiles()
+    {
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var windowsTemp = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp"));
+        var protectedApp = Path.Combine(programFiles, "Zapret Desktop");
+        var portableApp = Path.Combine(root, "portable", "Zapret Desktop");
+
+        var protectedParentElevated = Path.GetFullPath(DesktopUpdateHelper.GetJobRootParent(protectedApp, isAdministrator: true));
+        var protectedParentUnelevated = Path.GetFullPath(DesktopUpdateHelper.GetJobRootParent(protectedApp, isAdministrator: false));
+        var portableParentElevated = Path.GetFullPath(DesktopUpdateHelper.GetJobRootParent(portableApp, isAdministrator: true));
+        var portableParentUnelevated = Path.GetFullPath(DesktopUpdateHelper.GetJobRootParent(portableApp, isAdministrator: false));
+
+        Assert.Equal(windowsTemp, protectedParentElevated, ignoreCase: true);
+        Assert.Equal(windowsTemp, protectedParentUnelevated, ignoreCase: true);
+        Assert.Equal(windowsTemp, portableParentElevated, ignoreCase: true);
+        Assert.Equal(Path.GetFullPath(Path.GetTempPath()), portableParentUnelevated, ignoreCase: true);
+
+        foreach (var parent in new[] { protectedParentElevated, protectedParentUnelevated, portableParentElevated, portableParentUnelevated })
+        {
+            var jobRoot = Path.Combine(parent, "ZapretDesktop-update-" + Guid.NewGuid().ToString("N"));
+            var pfPrefix = Path.GetFullPath(programFiles).TrimEnd('\\') + '\\';
+            Assert.False(jobRoot.StartsWith(pfPrefix, StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrWhiteSpace(programFilesX86))
+            {
+                var pf86Prefix = Path.GetFullPath(programFilesX86).TrimEnd('\\') + '\\';
+                Assert.False(jobRoot.StartsWith(pf86Prefix, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+    }
+
+    [Fact]
+    public void CopyTreePreservesInheritedPermissionsForPortableInstallations()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var portableParent = Path.Combine(root, "portable-parent");
+        Directory.CreateDirectory(portableParent);
+        var currentUser = WindowsIdentity.GetCurrent().User!;
+        var parentSecurity = new DirectoryInfo(portableParent).GetAccessControl();
+        parentSecurity.AddAccessRule(new FileSystemAccessRule(currentUser, FileSystemRights.Modify,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(portableParent).SetAccessControl(parentSecurity);
+
+        var source = Path.Combine(root, "copy-source");
+        Directory.CreateDirectory(Path.Combine(source, "sub"));
+        File.WriteAllText(Path.Combine(source, "sub", "app.txt"), "hello");
+        var destination = Path.Combine(portableParent, "ZapretDesktop");
+
+        UpdateFiles.CopyTree(source, destination, CancellationToken.None, isAdministrator: true);
+
+        Assert.Equal("hello", File.ReadAllText(Path.Combine(destination, "sub", "app.txt")));
+        var destinationSecurity = new DirectoryInfo(destination).GetAccessControl();
+        Assert.False(destinationSecurity.AreAccessRulesProtected);
+        var inheritedRules = destinationSecurity.GetAccessRules(includeExplicit: false, includeInherited: true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>().ToArray();
+        Assert.Contains(inheritedRules, rule =>
+            rule.IdentityReference == currentUser &&
+            (rule.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify &&
+            rule.AccessControlType == AccessControlType.Allow);
+    }
+
+    [Fact]
+    public async Task PowerShellHelperTestProtectedSystemPathAndCopySafeTreePreservePortablePermissions()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var portableParent = Path.Combine(root, "ps-portable-parent");
+        Directory.CreateDirectory(portableParent);
+        var currentUser = WindowsIdentity.GetCurrent().User!;
+        var parentSecurity = new DirectoryInfo(portableParent).GetAccessControl();
+        parentSecurity.AddAccessRule(new FileSystemAccessRule(currentUser, FileSystemRights.Modify,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(portableParent).SetAccessControl(parentSecurity);
+
+        var source = Path.Combine(root, "ps-copy-source");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "Zapret.Desktop.exe"), "payload");
+        var portableTarget = Path.Combine(portableParent, "ZapretDesktop");
+
+        var script = DesktopUpdateHelper.Script;
+        var start = script.IndexOf("function Assert-NoLinks", StringComparison.Ordinal);
+        var copyStart = script.IndexOf("function Copy-SafeTree", start, StringComparison.Ordinal);
+        var end = script.IndexOf("try {", copyStart, StringComparison.Ordinal);
+        var copyBody = script[copyStart..end];
+        Assert.Contains("Test-ProtectedSystemPath", copyBody);
+        Assert.Contains("-and $isAdmin -and (Test-ProtectedSystemPath $target)", copyBody);
+
+        var sibling = Path.Combine(Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles))!, "Program Files Portable", "Zapret");
+        var probe = $$"""
+            $ErrorActionPreference = 'Stop'
+            Set-StrictMode -Version Latest
+            {{script[start..end]}}
+            if (-not (Test-ProtectedSystemPath (Join-Path $env:ProgramFiles 'Zapret'))) { throw 'Expected ProgramFiles to be protected' }
+            if (-not (Test-ProtectedSystemPath (Join-Path $env:SystemRoot 'Temp'))) { throw 'Expected SystemRoot to be protected' }
+            if (Test-ProtectedSystemPath '{{sibling.Replace("'", "''")}}') { throw 'Sibling path must not be treated as protected' }
+            if (Test-ProtectedSystemPath '{{portableTarget.Replace("'", "''")}}') { throw 'Portable path must not be treated as protected' }
+            Copy-SafeTree '{{source.Replace("'", "''")}}' '{{portableTarget.Replace("'", "''")}}' $false
+            """;
+
+        var shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        var info = new ProcessStartInfo(shell)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(probe)) })
+            info.ArgumentList.Add(argument);
+        using var child = Process.Start(info)!;
+        var output = child.StandardOutput.ReadToEndAsync();
+        var error = child.StandardError.ReadToEndAsync();
+        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(child.ExitCode == 0, await output + await error);
+
+        Assert.Equal("payload", File.ReadAllText(Path.Combine(portableTarget, "Zapret.Desktop.exe")));
+        var destinationSecurity = new DirectoryInfo(portableTarget).GetAccessControl();
+        Assert.False(destinationSecurity.AreAccessRulesProtected);
+        var inheritedRules = destinationSecurity.GetAccessRules(includeExplicit: false, includeInherited: true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>().ToArray();
+        Assert.Contains(inheritedRules, rule =>
+            rule.IdentityReference == currentUser &&
+            (rule.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify &&
+            rule.AccessControlType == AccessControlType.Allow);
     }
 
     [Fact]

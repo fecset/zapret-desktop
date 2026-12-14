@@ -9,6 +9,7 @@ public sealed partial class SettingsDraft : ObservableObject
     [ObservableProperty] private string tcpPorts = "1024-65535";
     [ObservableProperty] private string udpPorts = "1024-65535";
     [ObservableProperty] private IpSetMode ipSetMode;
+    [ObservableProperty] private YoutubeWsMode youtubeWsMode = YoutubeWsMode.WsDisorder;
     [ObservableProperty] private bool startWithWindows;
     [ObservableProperty] private bool startInTray;
     [ObservableProperty] private bool startZapretOnLaunch;
@@ -19,10 +20,12 @@ public sealed partial class SettingsDraft : ObservableObject
 
     public GameFilterSettings GameFilter => new(GameMode, TcpPorts, UdpPorts);
 
-    public void Load(DesktopSettings settings, GameFilterSettings game, IpSetMode ipset)
+    public void Load(DesktopSettings settings, GameFilterSettings game, IpSetMode ipset,
+        YoutubeWsMode youtubeWs = YoutubeWsMode.WsDisorder)
     {
         SetGame(game);
         IpSetMode = ipset;
+        YoutubeWsMode = youtubeWs;
         StartWithWindows = settings.StartWithWindows;
         StartInTray = settings.StartInTray;
         StartZapretOnLaunch = settings.StartZapretOnLaunch;

@@ -1,3 +1,9 @@
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
+using Avalonia.Threading;
 using Microsoft.Extensions.Logging.Abstractions;
 using Zapret.Core;
 using Zapret.Desktop;
@@ -84,13 +90,113 @@ public sealed class SettingsSaveTests
         Assert.Equal(retryEnabled, viewModel.Settings.StartWithWindows);
         Assert.Equal(retryEnabled, viewModel.Draft.StartWithWindows);
         Assert.Equal(2, store.SaveAttempts);
-        Assert.False(viewModel.MessageIsError);
+        Assert.False(viewModel.Coordinator.MessageIsError);
     }
 
-    private static MainViewModel CreateViewModel(ISettingsStore store, IStartupService startup) => new(
-        distribution: null!, strategies: null!, process: null!, service: null!, filters: null!,
-        diagnostics: null!, lists: null!, updates: null!, tester: null!, settingsStore: store,
-        startup: startup, fakes: null!, privilege: null!, logger: NullLogger<MainViewModel>.Instance);
+    [AvaloniaFact]
+    public async Task ServiceAutoStartCheckBoxRevertsWhenServiceFailsAndButtonsRespectRestrictions()
+    {
+        var service = new FailingAutoStartServiceManager();
+        using var app = new TestApplication(serviceManager: service, featureServices: true);
+        await app.Settings.SaveAsync(new DesktopSettings { CheckUpdates = false, CheckConnectionAfterStart = false },
+            TestContext.Current.CancellationToken);
+
+        var window = new MainWindow(app.ViewModel, exitApplication: () => { });
+        window.Show();
+        try
+        {
+            await WaitAsync(() => app.ViewModel.Strategies.Count == 2 && !app.ViewModel.Busy);
+            window.GetLogicalDescendants().OfType<Button>()
+                .Single(b => AutomationProperties.GetAutomationId(b) == "Navigation:Настройки")
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var autoCheck = window.GetLogicalDescendants().OfType<CheckBox>()
+                .Single(c => c.Content as string == "Запускать службу вместе с Windows");
+            Assert.False(autoCheck.IsChecked);
+
+            autoCheck.IsChecked = true;
+            await WaitAsync(() => app.ViewModel.Message.Contains("access denied", StringComparison.Ordinal) && !app.ViewModel.Busy);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(autoCheck.IsChecked);
+            Assert.False(app.Engine.ServiceAutoStart);
+
+            var test = app.ViewModel.TestStrategiesAsync();
+            await app.Tester.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Dispatcher.UIThread.RunJobs();
+            try
+            {
+                Assert.False(FindButton(window, "Запустить службу").IsEnabled);
+                Assert.False(FindButton(window, "Удалить службу").IsEnabled);
+                Assert.False(autoCheck.IsEnabled);
+                Assert.False(FindButton(window, "Восстановить выбранную копию").IsEnabled);
+            }
+            finally
+            {
+                app.Tester.Cleanup.TrySetResult();
+                await test;
+            }
+        }
+        finally
+        {
+            await window.ExitAsync();
+            window.Close();
+        }
+    }
+
+    private static Button FindButton(Window window, string content) =>
+        window.GetLogicalDescendants().OfType<Button>().Single(b => b.Content as string == content);
+
+    private static async Task WaitAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (DateTime.UtcNow >= deadline) throw new TimeoutException("Settings UI did not settle.");
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private sealed class FailingAutoStartServiceManager : IServiceManager
+    {
+        public Task<string> GetStatusAsync(CancellationToken cancellationToken = default) => Task.FromResult("Stopped");
+        public Task<bool> GetAutoStartAsync(CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public Task InstallAsync(ZapretStrategy strategy, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task UpdateStrategyAsync(ZapretStrategy strategy, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task RestartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task RemoveAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task SetAutoStartAsync(bool enabled, CancellationToken cancellationToken = default) =>
+            Task.FromException(new InvalidOperationException("access denied"));
+    }
+
+    private static (SettingsViewModel Settings, OperationCoordinator Coordinator) CreateSettingsAndCoordinator(ISettingsStore store, IStartupService startup)
+    {
+        var coordinator = new OperationCoordinator();
+        var engine = new EngineViewModel(null!, null!, null!, null!, null!, store, null!, null!, coordinator);
+        var settings = new SettingsViewModel(null!, store, startup, null!, engine, coordinator);
+        return (settings, coordinator);
+    }
+
+    private sealed class TestViewModelWrapper(SettingsViewModel settings, OperationCoordinator coordinator)
+    {
+        public OperationCoordinator Coordinator => coordinator;
+        public SettingsDraft Draft => settings.Draft;
+        public DesktopSettings Settings => settings.Settings;
+        public string Message => coordinator.Message;
+        public bool MessageIsError => coordinator.MessageIsError;
+        public Task SaveSettingsAsync() => settings.SaveSettingsAsync();
+    }
+
+    private static TestViewModelWrapper CreateViewModel(ISettingsStore store, IStartupService startup)
+    {
+        var (settings, coordinator) = CreateSettingsAndCoordinator(store, startup);
+        return new TestViewModelWrapper(settings, coordinator);
+    }
 
     private sealed class FailingSettingsStore : ISettingsStore
     {

@@ -22,6 +22,8 @@ internal sealed class UpstreamConnector : IUpstreamConnector
     private readonly Func<RouteTarget,ClientHello,TelegramProxyOptions,CancellationToken,Task<IUpstream>>? dial;
     private readonly Action<IList<string>> shuffle;
     private readonly Func<DateTimeOffset> clock;
+    private readonly CfDomainCatalog cfDomainCatalog;
+    private readonly bool ownsCatalog;
     private readonly ConcurrentDictionary<string,(int Failures, DateTimeOffset Until)> failures = new();
     private readonly ConcurrentDictionary<int,string> preferred = new();
     private readonly ConcurrentDictionary<int,DateTimeOffset> h2RetryAfter = new();
@@ -33,12 +35,15 @@ internal sealed class UpstreamConnector : IUpstreamConnector
 
     internal UpstreamConnector(
         Func<RouteTarget,ClientHello,TelegramProxyOptions,CancellationToken,Task<IUpstream>>? dial = null,
-        CfProxyHealth? health = null, Action<IList<string>>? shuffle = null, Func<DateTimeOffset>? clock = null)
+        CfProxyHealth? health = null, Action<IList<string>>? shuffle = null, Func<DateTimeOffset>? clock = null,
+        CfDomainCatalog? cfDomainCatalog = null)
     {
         this.dial = dial;
         Health = health ?? new CfProxyHealth();
         this.shuffle = shuffle ?? Shuffle;
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
+        ownsCatalog = cfDomainCatalog is null;
+        this.cfDomainCatalog = cfDomainCatalog ?? new CfDomainCatalog(clock: this.clock);
     }
 
     internal CfProxyHealth Health { get; }
@@ -71,9 +76,15 @@ internal sealed class UpstreamConnector : IUpstreamConnector
             preferred.TryGetValue(hello.Dc, out var first);
             var result = await TryWebSocketsAsync(hello, options, errors, ct).ConfigureAwait(false);
             result ??= await TryWorkersAsync(hello, options, errors, ct).ConfigureAwait(false);
-            if (result is null && hello.Media && options.CfProxy && options.Http2Media && Health.PrefersTls)
-                result = await TryHttp2Async(hello, options, first, errors, ct).ConfigureAwait(false);
-            result ??= await TryCfProxyAsync(hello, options, first, errors, ct).ConfigureAwait(false);
+            if (result is null && options.CfProxy && !hello.Test)
+            {
+                var cfDomains = options.CfDomains.Length > 0
+                    ? options.CfDomains
+                    : await cfDomainCatalog.GetDomainsAsync(ct).ConfigureAwait(false);
+                if (hello.Media && options.Http2Media && Health.PrefersTls)
+                    result = await TryHttp2Async(hello, options, cfDomains, first, errors, ct).ConfigureAwait(false);
+                result ??= await TryCfProxyAsync(hello, options, cfDomains, first, errors, ct).ConfigureAwait(false);
+            }
             result ??= await TryTcpAsync(hello, options, errors, ct).ConfigureAwait(false);
             if (result is not null) return result;
             throw new UpstreamConnectionException("Маршруты Telegram DC недоступны: " +
@@ -153,13 +164,13 @@ internal sealed class UpstreamConnector : IUpstreamConnector
         return null;
     }
 
-    private async Task<IUpstream?> TryHttp2Async(ClientHello hello, TelegramProxyOptions options, string? first, List<string> errors, CancellationToken ct)
+    private async Task<IUpstream?> TryHttp2Async(ClientHello hello, TelegramProxyOptions options, string[] cfDomains, string? first, List<string> errors, CancellationToken ct)
     {
         if (h2RetryAfter.TryGetValue(hello.Dc, out var retryAt) && Now < retryAt) return null;
         var totalLimit = Math.Min(options.ConnectTimeoutSeconds, 5);
         var deadline = Now.AddSeconds(totalLimit);
         using var budget = CreateBudget(totalLimit, ct);
-        foreach (var domain in OrderedDomains(options, first))
+        foreach (var domain in OrderedDomains(cfDomains, first))
         {
             if (Health.IsCoolingDown(domain, true, Now)) continue;
             var remaining = deadline - Now;
@@ -193,10 +204,11 @@ internal sealed class UpstreamConnector : IUpstreamConnector
         return null;
     }
 
-    private async Task<IUpstream?> TryCfProxyAsync(ClientHello hello, TelegramProxyOptions options, string? first, List<string> errors, CancellationToken ct)
+    private async Task<IUpstream?> TryCfProxyAsync(ClientHello hello, TelegramProxyOptions options, string[] cfDomains, string? first, List<string> errors, CancellationToken ct)
     {
         if (!options.CfProxy || hello.Test) return null;
-        var domains = OrderedDomains(options, first);
+        var domains = OrderedDomains(cfDomains, first);
+        if (domains.Count == 0) return null;
         var retrySingleDomain = domains.Count == 1;
         if (retrySingleDomain) domains.Add(domains[0]);
         var timeouts = 0;
@@ -274,9 +286,9 @@ internal sealed class UpstreamConnector : IUpstreamConnector
         }
     }
 
-    private List<string> OrderedDomains(TelegramProxyOptions options, string? first)
+    private List<string> OrderedDomains(string[] cfDomains, string? first)
     {
-        var domains = (options.CfDomains.Length == 0 ? DcRoutes.DefaultCfDomains : options.CfDomains).ToList();
+        var domains = cfDomains.ToList();
         shuffle(domains);
         if (first is not null)
         {
@@ -348,5 +360,5 @@ internal sealed class UpstreamConnector : IUpstreamConnector
         try { await tcp.ConnectAsync(target.Host, target.Port, ct).ConfigureAwait(false); return new TcpUpstream(tcp, "TCP"); }
         catch { tcp.Dispose(); throw; }
     }
-    public ValueTask DisposeAsync() { attempts.Dispose(); return ValueTask.CompletedTask; }
+    public ValueTask DisposeAsync() { attempts.Dispose(); if (ownsCatalog) cfDomainCatalog.Dispose(); return ValueTask.CompletedTask; }
 }

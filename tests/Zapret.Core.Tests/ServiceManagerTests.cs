@@ -95,6 +95,89 @@ public sealed class ServiceManagerTests
         Assert.Null(fixture.System.ConfiguredImagePath);
     }
 
+    [Fact]
+    public async Task InstallRollsBackServiceCreationWhenStartFails()
+    {
+        using var fixture = new Fixture();
+        fixture.System.State = "NotInstalled";
+        fixture.System.StartCode = 5;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Manager.InstallAsync(fixture.Strategy));
+
+        Assert.Equal("NotInstalled", fixture.System.State);
+        Assert.Contains(fixture.System.Commands, args => args is ["create", "zapret", ..]);
+        Assert.Contains(fixture.System.Commands, args => args is ["delete", "zapret"]);
+    }
+
+    [Fact]
+    public async Task InstallRollsBackServiceCreationWithUncancelledTokenWhenCancelledDuringStart()
+    {
+        using var fixture = new Fixture();
+        fixture.System.State = "NotInstalled";
+        using var cts = new CancellationTokenSource();
+        CancellationToken? deleteToken = null;
+        fixture.System.OnRun = (args, ct) =>
+        {
+            if (args[0] == "start")
+            {
+                cts.Cancel();
+                ct.ThrowIfCancellationRequested();
+            }
+            if (args[0] == "delete") deleteToken = ct;
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Manager.InstallAsync(fixture.Strategy, cts.Token));
+
+        Assert.Equal("NotInstalled", fixture.System.State);
+        Assert.NotNull(deleteToken);
+        Assert.False(deleteToken.Value.CanBeCanceled);
+        Assert.Contains(fixture.System.Commands, args => args is ["delete", "zapret"]);
+    }
+
+    [Theory]
+    [InlineData("description")]
+    [InlineData("metadata")]
+    public async Task InstallRollsBackServiceCreationWhenPostCreateStepFails(string step)
+    {
+        using var fixture = new Fixture();
+        fixture.System.State = "NotInstalled";
+        if (step == "description") fixture.System.DescriptionCode = 5;
+        else fixture.System.ThrowOnSetStrategyName = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Manager.InstallAsync(fixture.Strategy));
+
+        Assert.Equal("NotInstalled", fixture.System.State);
+        Assert.Contains(fixture.System.Commands, args => args is ["delete", "zapret"]);
+    }
+
+    [Fact]
+    public async Task InstallThrowsAggregateExceptionWhenRollbackDeleteFails()
+    {
+        using var fixture = new Fixture();
+        fixture.System.State = "NotInstalled";
+        fixture.System.StartCode = 5;
+        fixture.System.DeleteCode = 5;
+
+        var error = await Assert.ThrowsAsync<AggregateException>(() => fixture.Manager.InstallAsync(fixture.Strategy));
+
+        Assert.Equal(2, error.InnerExceptions.Count);
+        Assert.All(error.InnerExceptions, inner => Assert.IsType<InvalidOperationException>(inner));
+    }
+
+    [Theory]
+    [InlineData(1060)]
+    [InlineData(1072)]
+    public async Task InstallTreatsAlreadyDeletedRollbackCodesAsSuccess(int deleteCode)
+    {
+        using var fixture = new Fixture();
+        fixture.System.State = "NotInstalled";
+        fixture.System.StartCode = 5;
+        fixture.System.DeleteCode = deleteCode;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Manager.InstallAsync(fixture.Strategy));
+        Assert.Contains("запустить службу", error.Message);
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string root = Path.Combine(Path.GetTempPath(), "ZapretService-tests-" + Guid.NewGuid().ToString("N"));
@@ -128,16 +211,34 @@ public sealed class ServiceManagerTests
         public bool HasConflictingWinwsProcesses { get; set; }
         public bool ConfigError { get; set; }
         public int StopCode { get; set; }
+        public int DescriptionCode { get; set; }
+        public int StartCode { get; set; }
+        public int DeleteCode { get; set; }
+        public bool ThrowOnSetStrategyName { get; set; }
+        public Action<string[], CancellationToken>? OnRun { get; set; }
         public string StrategyName { get; private set; } = "general";
         public string? ConfiguredImagePath { get; private set; }
         public string? RunningImagePath { get; private set; }
         public Task<string> GetStatusAsync(CancellationToken cancellationToken) => Task.FromResult(State);
         public Task<bool> GetAutoStartAsync(CancellationToken cancellationToken) => Task.FromResult(false);
-        public void SetStrategyName(string strategyName) => StrategyName = strategyName;
+        public void SetStrategyName(string strategyName)
+        {
+            if (ThrowOnSetStrategyName) throw new InvalidOperationException("Registry write failed");
+            StrategyName = strategyName;
+        }
         public Task<(int Code, string Output)> RunAsync(string[] args, CancellationToken cancellationToken)
         {
             Commands.Add(args);
+            OnRun?.Invoke(args, cancellationToken);
             if (args[0] == "stop" && StopCode != 0) return Task.FromResult((StopCode, "Access denied"));
+            if (args[0] == "description" && DescriptionCode != 0) return Task.FromResult((DescriptionCode, "Description failed"));
+            if (args[0] == "start" && StartCode != 0) return Task.FromResult((StartCode, "Start failed"));
+            if (args[0] == "delete")
+            {
+                if (DeleteCode != 0) return Task.FromResult((DeleteCode, "Delete failed"));
+                State = "NotInstalled";
+                return Task.FromResult((0, ""));
+            }
             var binPath = Array.IndexOf(args, "binPath=");
             if (args[0] == "config" && ConfigError) return Task.FromResult((5, "Access denied"));
             if (binPath >= 0) ConfiguredImagePath = args[binPath + 1];

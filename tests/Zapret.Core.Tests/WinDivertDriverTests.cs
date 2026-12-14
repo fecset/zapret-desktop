@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Zapret.Infrastructure;
 
 namespace Zapret.Core.Tests;
@@ -118,6 +119,78 @@ public sealed class WinDivertDriverTests
         system.States["WinDivert"] = "Stopped";
         system.States["WinDivert14"] = state;
         Assert.Equal(state, await system.Driver.GetStatusAsync(CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    public void HasWinwsDetectsBothWinwsAndWinws2AndDisposesAllReturnedProcesses(bool hasWinws1, bool hasWinws2, bool expected)
+    {
+        var created = new List<TrackingProcess>();
+        var actual = WinDivertDriver.HasWinws(name =>
+        {
+            if ((name == "winws" && hasWinws1) || (name == "winws2" && hasWinws2))
+            {
+                var p = new TrackingProcess();
+                created.Add(p);
+                return [p];
+            }
+            return [];
+        });
+
+        Assert.Equal(expected, actual);
+        Assert.All(created, p => Assert.True(p.IsDisposed));
+    }
+
+    [Fact]
+    public void HasWinwsDisposesReturnedProcessesAndPropagatesEnumerationErrors()
+    {
+        var first = new TrackingProcess();
+        Assert.True(WinDivertDriver.HasWinws(name =>
+        {
+            if (name == "winws") return [first];
+            throw new InvalidOperationException("enumeration failure");
+        }));
+        Assert.True(first.IsDisposed);
+
+        Assert.Throws<InvalidOperationException>(() => WinDivertDriver.HasWinws(name =>
+        {
+            if (name == "winws") return [];
+            throw new InvalidOperationException("enumeration failure");
+        }));
+    }
+
+    [Fact]
+    public async Task UnloadAsyncDoesNotUnloadDriverWhenExternalWinws2IsRunning()
+    {
+        var system = new DriverTestSystem();
+        var processes = new List<TrackingProcess>();
+        var driver = new WinDivertDriver(
+            (name, ct) => Task.FromResult(system.States[name]),
+            (args, ct) => throw new InvalidOperationException("sc should not be invoked when winws2 is active"),
+            () => WinDivertDriver.HasWinws(name =>
+            {
+                if (!string.Equals(name, "winws2", StringComparison.OrdinalIgnoreCase)) return [];
+                var p = new TrackingProcess();
+                processes.Add(p);
+                return [p];
+            }));
+
+        Assert.False(await driver.UnloadAsync(CancellationToken.None));
+        Assert.Single(processes);
+        Assert.True(processes[0].IsDisposed);
+    }
+
+    private sealed class TrackingProcess : Process
+    {
+        public bool IsDisposed { get; private set; }
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
     }
 }
 

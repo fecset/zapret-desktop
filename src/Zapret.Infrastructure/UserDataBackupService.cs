@@ -19,7 +19,7 @@ public sealed class UserDataBackupService : IUserDataBackupService
         "lists/list-general.txt", "lists/list-general-user.txt", "lists/list-exclude.txt", "lists/list-exclude-user.txt",
         "lists/list-google.txt", "lists/list-custom.txt", "lists/ipset-exclude.txt", "lists/ipset-exclude-user.txt",
         "lists/ipset-custom.txt", "lists/ipset-all.txt", "lists/ipset-all.txt.backup", "utils/game_filter.enabled",
-        "bin/ACTIVE_DISCORD_UDP.bin", "bin/ACTIVE_GAME_UDP.bin"];
+        "utils/youtube_ws.enabled", "bin/ACTIVE_DISCORD_UDP.bin", "bin/ACTIVE_GAME_UDP.bin"];
     private static readonly string[] OriginalFiles = DataProtectionPaths.PayloadTargets.Select(x => "originals/" + x).ToArray();
     private static readonly HashSet<string> PersonalLists = new([
         "lists/list-general-user.txt", "lists/list-exclude-user.txt", "lists/ipset-exclude-user.txt",
@@ -120,6 +120,7 @@ public sealed class UserDataBackupService : IUserDataBackupService
         // Explicitly record the disabled mode; absence in legacy/partial archives
         // must never be interpreted as permission to delete a current file.
         files.TryAdd("utils/game_filter.enabled", Encoding.UTF8.GetBytes("mode=disabled\ntcp=1024-65535\nudp=1024-65535\n"));
+        files.TryAdd("utils/youtube_ws.enabled", Encoding.UTF8.GetBytes("mode=ws-disorder\n"));
         return files;
     }
 
@@ -160,6 +161,7 @@ public sealed class UserDataBackupService : IUserDataBackupService
         // A recovery snapshot must pass the same validation required to restore it.
         ValidateSettings(files["settings.json"]);
         if (files.TryGetValue("utils/game_filter.enabled", out var filter)) ValidateGameFilter(filter);
+        if (files.TryGetValue("utils/youtube_ws.enabled", out var youtubeWs)) ValidateYoutubeWs(youtubeWs);
         var owned = new List<AutomaticBackupEntry>();
         UserDataBackupInfo? matching = null;
         foreach (var entry in await ReadAutomaticIndexAsync(ct))
@@ -421,6 +423,7 @@ public sealed class UserDataBackupService : IUserDataBackupService
         }
         ValidateSettings(files["settings.json"]);
         if (files.TryGetValue("utils/game_filter.enabled", out var filter)) ValidateGameFilter(filter);
+        if (files.TryGetValue("utils/youtube_ws.enabled", out var youtubeWs)) ValidateYoutubeWs(youtubeWs);
         return new(manifest, files);
     }
 
@@ -449,6 +452,23 @@ public sealed class UserDataBackupService : IUserDataBackupService
     }
 
     private static bool ValidMode(string value) => new[] { "disabled", "all", "tcp", "udp" }.Contains(value, StringComparer.OrdinalIgnoreCase);
+
+    private static void ValidateYoutubeWs(byte[] bytes)
+    {
+        if (bytes.Length > 4096) throw new InvalidDataException("YouTube WS settings are too large.");
+        string content;
+        try { content = new UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF'); }
+        catch (DecoderFallbackException ex) { throw new InvalidDataException("Invalid YouTube WS encoding.", ex); }
+        var sawMode = false;
+        foreach (var line in content.Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0))
+        {
+            var parts = line.Split('=', 2);
+            if (parts.Length != 2 || !parts[0].Trim().Equals("mode", StringComparison.OrdinalIgnoreCase) ||
+                sawMode || !FilterService.TryParseYoutubeWsMode(parts[1], out _))
+                throw new InvalidDataException("Invalid YouTube WS settings.");
+            sawMode = true;
+        }
+    }
 
     private static DesktopSettings ValidateSettings(byte[] bytes)
     {

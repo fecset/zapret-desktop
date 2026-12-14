@@ -4,9 +4,29 @@ using Zapret.Core;
 
 namespace Zapret.Infrastructure;
 
-public sealed class BatStrategyProvider(IZapretDistribution distribution) : IStrategyProvider
+public sealed class BatStrategyProvider : IStrategyProvider
 {
+    private readonly IZapretDistribution distribution;
+    private readonly Func<CancellationToken, Task<GameFilterSettings>> readGameFilter;
+    private readonly Func<CancellationToken, Task<YoutubeWsMode>> readYoutubeWsMode;
     private readonly List<string> errors = [];
+
+    public BatStrategyProvider(IZapretDistribution distribution)
+        : this(distribution,
+            ct => new FilterService(distribution).GetGameFilterAsync(ct),
+            ct => ReadYoutubeWsModeFromDiskAsync(distribution.Root, ct))
+    {
+    }
+
+    internal BatStrategyProvider(IZapretDistribution distribution,
+        Func<CancellationToken, Task<GameFilterSettings>> readGameFilter,
+        Func<CancellationToken, Task<YoutubeWsMode>>? readYoutubeWsMode = null)
+    {
+        this.distribution = distribution ?? throw new ArgumentNullException(nameof(distribution));
+        this.readGameFilter = readGameFilter ?? throw new ArgumentNullException(nameof(readGameFilter));
+        this.readYoutubeWsMode = readYoutubeWsMode ?? (ct => ReadYoutubeWsModeFromDiskAsync(distribution.Root, ct));
+    }
+
     public IReadOnlyList<string> Errors => errors;
     public async Task<IReadOnlyList<ZapretStrategy>> GetStrategiesAsync(CancellationToken cancellationToken = default)
     {
@@ -18,6 +38,11 @@ public sealed class BatStrategyProvider(IZapretDistribution distribution) : IStr
         }
         var files = Directory.EnumerateFiles(distribution.Root, "general*.bat", SearchOption.TopDirectoryOnly)
             .OrderBy(x => NaturalKey(Path.GetFileName(x)), StringComparer.OrdinalIgnoreCase).ToArray();
+        if (files.Length == 0) return [];
+        var gameFilter = await ReadGameFilterAsync(cancellationToken);
+        YoutubeWsMode? cachedYoutubeWs = null;
+        Exception? youtubeWsError = null;
+        var youtubeWsLoaded = false;
         var strategies = new List<ZapretStrategy>(files.Length);
         foreach (var file in files)
         {
@@ -27,8 +52,15 @@ public sealed class BatStrategyProvider(IZapretDistribution distribution) : IStr
                 SafePaths.RequireDirectFile(distribution.Root, file);
                 var source = await File.ReadAllTextAsync(file, cancellationToken);
                 var name = Path.GetFileNameWithoutExtension(file);
-                var args = BatStrategyParser.Parse(source, distribution.Root, file,
-                    await ReadGameFilterAsync(cancellationToken));
+                if (!youtubeWsLoaded && BatStrategyParser.UsesYoutubeWsVariables(source))
+                {
+                    youtubeWsLoaded = true;
+                    try { cachedYoutubeWs = await readYoutubeWsMode(cancellationToken); }
+                    catch (Exception ex) when (ex is IOException or FormatException or InvalidOperationException) { youtubeWsError = ex; }
+                }
+                if (BatStrategyParser.UsesYoutubeWsVariables(source) && youtubeWsError is not null)
+                    throw youtubeWsError;
+                var args = BatStrategyParser.Parse(source, distribution.Root, file, gameFilter, cachedYoutubeWs);
                 strategies.Add(new(name.ToLowerInvariant(), name, name.Replace("general", "General", StringComparison.OrdinalIgnoreCase),
                     file, args, $"{args.Count} {ParameterWord(args.Count)} winws", name.Contains("EXP", StringComparison.OrdinalIgnoreCase),
                     name.Contains("FAKE TLS", StringComparison.OrdinalIgnoreCase), name.Contains("SIMPLE FAKE", StringComparison.OrdinalIgnoreCase)));
@@ -40,10 +72,11 @@ public sealed class BatStrategyProvider(IZapretDistribution distribution) : IStr
         }
         return strategies;
     }
-    private async Task<GameFilterSettings> ReadGameFilterAsync(CancellationToken ct)
+    private Task<GameFilterSettings> ReadGameFilterAsync(CancellationToken ct) => readGameFilter(ct);
+    private static Task<YoutubeWsMode> ReadYoutubeWsModeFromDiskAsync(string root, CancellationToken ct)
     {
-        var filters = new FilterService(distribution);
-        return await filters.GetGameFilterAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(BatStrategyParser.ReadYoutubeWsMode(root));
     }
     private static string NaturalKey(string name) => Regex.Replace(name, @"\d+", m => m.Value.PadLeft(8, '0'));
     private static string ParameterWord(int count)
@@ -60,7 +93,11 @@ public sealed class BatStrategyProvider(IZapretDistribution distribution) : IStr
 
 public static class BatStrategyParser
 {
-    public static IReadOnlyList<string> Parse(string source, string root, string sourceFile, GameFilterSettings game)
+    public static IReadOnlyList<string> Parse(string source, string root, string sourceFile, GameFilterSettings game) =>
+        Parse(source, root, sourceFile, game, youtubeWsMode: null);
+
+    public static IReadOnlyList<string> Parse(string source, string root, string sourceFile, GameFilterSettings game,
+        YoutubeWsMode? youtubeWsMode)
     {
         SafePaths.RequireDirectFile(root, sourceFile);
         var lines = source.Replace("\r", "").Split('\n');
@@ -94,10 +131,9 @@ public static class BatStrategyParser
         if (exeEnd < 0) throw new FormatException("Unsupported winws invocation.");
         raw = raw[exeEnd..];
         raw = raw.Replace("^!", "!");
-        var hasYoutubeWsVariables = raw.Contains("%YoutubeWSOptions%", StringComparison.OrdinalIgnoreCase) ||
-            raw.Contains("%YoutubeWSProfile%", StringComparison.OrdinalIgnoreCase);
+        var hasYoutubeWsVariables = UsesYoutubeWsVariables(raw);
         (string Options, string Profile) youtubeWs = hasYoutubeWsVariables
-            ? ReadYoutubeWsArguments(root) : (string.Empty, string.Empty);
+            ? BuildYoutubeWsArguments(youtubeWsMode ?? ReadYoutubeWsMode(root)) : (string.Empty, string.Empty);
         var knownVariables = new[] { "%BIN%", "%LISTS%", "%LUA%", "%GameFilterTCP%", "%GameFilterUDP%",
             "%YoutubeWSOptions%", "%YoutubeWSProfile%" };
         raw = raw.Replace("%YoutubeWSOptions%", youtubeWs.Options, StringComparison.OrdinalIgnoreCase)
@@ -127,26 +163,38 @@ public static class BatStrategyParser
         return tokens;
     }
 
-    private static (string Options, string Profile) ReadYoutubeWsArguments(string root)
+    internal static bool UsesYoutubeWsVariables(string text) =>
+        text.Contains("%YoutubeWSOptions%", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("%YoutubeWSProfile%", StringComparison.OrdinalIgnoreCase);
+
+    internal static YoutubeWsMode ReadYoutubeWsMode(string root)
     {
         var settingsFile = Path.Combine(root, "utils", "youtube_ws.enabled");
-        var mode = File.Exists(settingsFile)
-            ? File.ReadLines(settingsFile).Select(line => line.Trim()).FirstOrDefault(line => line.StartsWith("mode=", StringComparison.OrdinalIgnoreCase))?[5..].Trim()
-            : "ws-disorder";
-        mode = string.IsNullOrEmpty(mode) ? "ws-disorder" : mode.ToLowerInvariant();
+        if (!File.Exists(settingsFile)) return YoutubeWsMode.WsDisorder;
+        SafePaths.RequireDirectFile(root, settingsFile);
+        var raw = File.ReadLines(settingsFile)
+            .Select(line => line.Trim().TrimStart('\uFEFF'))
+            .FirstOrDefault(line => line.StartsWith("mode=", StringComparison.OrdinalIgnoreCase))?[5..].Trim();
+        if (string.IsNullOrEmpty(raw)) return YoutubeWsMode.WsDisorder;
+        if (!FilterService.TryParseYoutubeWsMode(raw, out var mode))
+            throw new FormatException("Unsupported YouTube WS mode in youtube_ws.enabled.");
+        return mode;
+    }
 
+    private static (string Options, string Profile) BuildYoutubeWsArguments(YoutubeWsMode mode)
+    {
         var actions = mode switch
         {
-            "disabled" => null,
-            "ws-fake" => "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero",
-            "ws-disorder" => "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero",
-            "ws-disorder2" => "--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero",
+            YoutubeWsMode.Disabled => null,
+            YoutubeWsMode.WsFake => "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero",
+            YoutubeWsMode.WsDisorder => "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero",
+            YoutubeWsMode.WsDisorder2 => "--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero",
             _ => throw new FormatException("Unsupported YouTube WS mode in youtube_ws.enabled.")
         };
         if (actions is null) return (string.Empty, string.Empty);
 
-        var options = "--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"..\\lua\\wssize-compensate.lua\" --lua-init=@\"..\\lua\\wssize-retry.lua\"";
-        if (mode == "ws-fake") options += " --blob=gz:0x00000000";
+        var options = "--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"%LUA%wssize-compensate.lua\" --lua-init=@\"%LUA%wssize-retry.lua\"";
+        if (mode == YoutubeWsMode.WsFake) options += " --blob=gz:0x00000000";
         var profile = "--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all " +
             "--in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate " +
             "--in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello " + actions + " --new";

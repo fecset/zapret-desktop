@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
-using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -183,7 +182,7 @@ public sealed class ManagedUpdateService : IManagedUpdateService
             {
                 UpdateFiles.CopyTree(plan.PreparedDirectory, replacement, cancellationToken);
                 UpdateFiles.VerifyTree(replacement, prepared.Hashes, cancellationToken);
-                UpdateFiles.PreserveUserFiles(target, replacement, cancellationToken);
+                UpdateFiles.PreserveUserFiles(target, replacement, cancellationToken, preserveUnknown: false);
                 await ValidateDistributionAsync(replacement, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 UpdateFiles.SwapDirectories(target, replacement, backup);
@@ -410,7 +409,7 @@ public sealed class ManagedUpdateService : IManagedUpdateService
                 !hostsAllowed.Contains(current.Host, StringComparer.OrdinalIgnoreCase) || !string.IsNullOrEmpty(current.UserInfo))
                 throw new InvalidDataException("The download redirected outside trusted HTTPS hosts.");
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
-            request.Headers.UserAgent.ParseAdd("ZapretDesktop/0.2");
+            request.Headers.UserAgent.ParseAdd(GitHubUpdateService.DefaultUserAgent);
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             var final = response.RequestMessage?.RequestUri ?? current;
             if (final != current)
@@ -643,10 +642,13 @@ internal static class UpdateFiles
         }
     }
 
-    internal static void CopyTree(string source, string destination, CancellationToken ct)
+    internal static void CopyTree(string source, string destination, CancellationToken ct) =>
+        CopyTree(source, destination, ct, DesktopUpdateHelper.IsAdministrator());
+
+    internal static void CopyTree(string source, string destination, CancellationToken ct, bool isAdministrator)
     {
         RequireNoLinks(destination);
-        if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+        if (isAdministrator && DesktopUpdateHelper.IsProtectedSystemDirectory(destination))
             new DirectoryInfo(destination).Create(DesktopUpdateHelper.InstallationSecurity());
         else Directory.CreateDirectory(destination);
         foreach (var file in EnumerateFiles(source))
@@ -660,7 +662,7 @@ internal static class UpdateFiles
         }
     }
 
-    internal static void PreserveUserFiles(string current, string replacement, CancellationToken ct, bool preserveUnknown = true)
+    internal static void PreserveUserFiles(string current, string replacement, CancellationToken ct, bool preserveUnknown = false)
     {
         if (!Directory.Exists(current)) return;
         foreach (var file in EnumerateFiles(current))
@@ -670,9 +672,9 @@ internal static class UpdateFiles
             var target = Path.Combine(replacement, relative);
             var name = Path.GetFileName(file);
             var normalized = relative.Replace('\\', '/');
-            var editableList = normalized.StartsWith("lists/", StringComparison.OrdinalIgnoreCase) &&
-                normalized.Count(character => character == '/') == 1 && name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
-            var userFile = editableList || name.EndsWith("-user.txt", StringComparison.OrdinalIgnoreCase) ||
+            var userFile = name.EndsWith("-user.txt", StringComparison.OrdinalIgnoreCase) ||
+                normalized.Equals("lists/list-custom.txt", StringComparison.OrdinalIgnoreCase) ||
+                normalized.Equals("lists/ipset-custom.txt", StringComparison.OrdinalIgnoreCase) ||
                 name.EndsWith(".enabled", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".backup", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("ipset-all.txt", StringComparison.OrdinalIgnoreCase) ||
                 (name.StartsWith("ACTIVE_", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)) ||

@@ -285,6 +285,55 @@ public sealed class DataProtectionTests
         await Assert.ThrowsAsync<ArgumentException>(() => fixture.Service.RestoreAsync("../outside"));
     }
 
+    [Fact]
+    public async Task BackupExportsRestoresAndValidatesYoutubeWsSettings()
+    {
+        using var fixture = new BackupFixture();
+        await fixture.PopulateAsync();
+        await System.IO.File.WriteAllTextAsync(fixture.File("utils/youtube_ws.enabled"), "mode=ws-fake\n");
+
+        using var archive = new MemoryStream();
+        await fixture.Service.ExportAsync(archive);
+        archive.Position = 0;
+
+        await System.IO.File.WriteAllTextAsync(fixture.File("utils/youtube_ws.enabled"), "mode=disabled\n");
+        await fixture.Service.ImportAsync(archive);
+        Assert.Equal("mode=ws-fake\n", await System.IO.File.ReadAllTextAsync(fixture.File("utils/youtube_ws.enabled")));
+
+        // Corrupt youtube_ws.enabled inside archive must be rejected.
+        archive.Position = 0;
+        RewriteEntry(archive, "utils/youtube_ws.enabled", Encoding.UTF8.GetBytes("mode=invalid\n"), updateChecksum: true);
+        archive.Position = 0;
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Service.ImportAsync(archive));
+        Assert.Equal("mode=ws-fake\n", await System.IO.File.ReadAllTextAsync(fixture.File("utils/youtube_ws.enabled")));
+    }
+
+    [Fact]
+    public async Task BackupImportAcceptsLegacyArchiveWithoutYoutubeWsEnabled()
+    {
+        using var fixture = new BackupFixture();
+        await fixture.PopulateAsync();
+        await System.IO.File.WriteAllTextAsync(fixture.File("utils/youtube_ws.enabled"), "mode=ws-disorder2\n");
+
+        using var archive = new MemoryStream();
+        await fixture.Service.ExportAsync(archive);
+        using (var zip = new ZipArchive(archive, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            zip.GetEntry("utils/youtube_ws.enabled")!.Delete();
+            var manifestEntry = zip.GetEntry("manifest.json")!;
+            JsonNode manifest;
+            using (var reader = new StreamReader(manifestEntry.Open())) manifest = JsonNode.Parse(reader.ReadToEnd())!;
+            manifest["Files"]!.AsObject().Remove("utils/youtube_ws.enabled");
+            manifestEntry.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry("manifest.json").Open());
+            writer.Write(manifest.ToJsonString());
+        }
+
+        archive.Position = 0;
+        await fixture.Service.ImportAsync(archive);
+        Assert.Equal("mode=ws-disorder2\n", await System.IO.File.ReadAllTextAsync(fixture.File("utils/youtube_ws.enabled")));
+    }
+
     private sealed class BackupFixture : IDisposable
     {
         private readonly string directory = Path.Combine(Path.GetTempPath(), "zapret-backup-" + Guid.NewGuid().ToString("N"));

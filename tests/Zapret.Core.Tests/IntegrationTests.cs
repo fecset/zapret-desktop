@@ -76,23 +76,6 @@ public class IntegrationTests
         public Task SetAutoStartAsync(bool enabled, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
-    [Fact]
-    public void CancelledTestRecommendsOnlyCompletedStrategies()
-    {
-        var tracker = new CompletedStrategyTracker();
-        tracker.Observe("  [1/3] general.bat");
-        tracker.Observe("Discord HTTP:OK TLS1.2:ERROR TLS1.3:OK | Ping: 17 ms");
-        tracker.Observe("  [2/3] general (ALT).bat");
-        Assert.Equal("general.bat", tracker.BestStrategy);
-        tracker.Observe("Discord HTTP:OK TLS1.2:OK TLS1.3:OK | Ping: 12 ms");
-        Assert.Equal("general.bat", tracker.BestStrategy);
-        tracker.Observe("  [3/3] general (ALT2).bat");
-        Assert.Equal("general (ALT).bat", tracker.BestStrategy);
-        Assert.Equal(2, tracker.CompletedCount);
-        tracker.Observe("  > Strategy failed to start (winws process not found). Skipping...");
-        tracker.Observe("All tests finished.");
-        Assert.Equal(2, tracker.CompletedCount);
-    }
 
     [Fact]
     public async Task DiscoversAndParsesEveryBundledStrategy()
@@ -193,9 +176,15 @@ public class IntegrationTests
     public async Task ParsesZapret2YoutubeWsVariables(string mode, string expected, bool enabled)
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var luaDirectory = Path.Combine(root, "lua");
         Directory.CreateDirectory(Path.Combine(root, "utils"));
+        Directory.CreateDirectory(luaDirectory);
         var sourceFile = Path.Combine(root, "general.bat");
+        var compensateLua = Path.Combine(luaDirectory, "wssize-compensate.lua");
+        var retryLua = Path.Combine(luaDirectory, "wssize-retry.lua");
         await File.WriteAllTextAsync(sourceFile, string.Empty);
+        await File.WriteAllTextAsync(compensateLua, string.Empty);
+        await File.WriteAllTextAsync(retryLua, string.Empty);
         await File.WriteAllTextAsync(Path.Combine(root, "utils", "youtube_ws.enabled"), "mode=" + mode);
 
         try
@@ -207,7 +196,12 @@ public class IntegrationTests
 
             Assert.DoesNotContain(arguments, argument => argument.Contains('%'));
             Assert.Equal(enabled, arguments.Any(argument => argument.StartsWith("--name=GooglevideoWS", StringComparison.Ordinal)));
-            if (enabled) Assert.Contains(arguments, argument => argument.Contains(expected, StringComparison.Ordinal));
+            if (enabled)
+            {
+                Assert.Contains(arguments, argument => argument.Contains(expected, StringComparison.Ordinal));
+                Assert.Contains("--lua-init=@" + compensateLua, arguments);
+                Assert.Contains("--lua-init=@" + retryLua, arguments);
+            }
         }
         finally
         {
@@ -216,13 +210,27 @@ public class IntegrationTests
     }
 
     [Fact]
-    public async Task StrategyTesterRecognizesBothEngineProcessNames()
+    public async Task ActiveYoutubeWsRejectsMissingLuaScriptsViaSafePaths()
     {
-        var source = await DesktopStrategyScript.ReadSourceAsync(CancellationToken.None);
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "utils"));
+        var sourceFile = Path.Combine(root, "general.bat");
+        await File.WriteAllTextAsync(sourceFile, string.Empty);
+        await File.WriteAllTextAsync(Path.Combine(root, "utils", "youtube_ws.enabled"), "mode=ws-disorder\n");
 
-        Assert.Contains("Get-Process -Name \"winws\", \"winws2\"", source, StringComparison.Ordinal);
-        Assert.Contains("Name='winws.exe' OR Name='winws2.exe'", source, StringComparison.Ordinal);
+        try
+        {
+            var source = "start \"zapret\" /min \"%BIN%winws2.exe\" --wf-tcp-out=443 %YoutubeWSOptions% ^\r\n" +
+                         "%YoutubeWSProfile% ^\r\n--name=DomainTLS --filter-tcp=443";
+            Assert.Throws<FileNotFoundException>(() => BatStrategyParser.Parse(source, root, sourceFile,
+                new GameFilterSettings(GameFilterMode.Disabled, "1024-65535", "1024-65535")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
+
 
     [Fact]
     public void TokenizerPreservesQuotedSpaces()

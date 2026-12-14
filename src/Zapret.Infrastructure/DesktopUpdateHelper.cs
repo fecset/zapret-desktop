@@ -16,16 +16,22 @@ internal static class DesktopUpdateHelper
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Desktop updates require Windows.");
         // Elevated code and its manifest must never be loaded from a user-writable directory.
-        // Program Files provides a protected parent; create the job with its ACL atomically.
-        var jobRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            "ZapretDesktop-update-" + Guid.NewGuid().ToString("N"));
+        // %SystemRoot%\Temp provides a protected parent outside Program Files; create the job with its ACL atomically when elevated.
+        var isAdministrator = IsAdministrator();
+        var jobRootParent = GetJobRootParent(applicationDirectory, isAdministrator);
+        var jobRoot = Path.Combine(jobRootParent, "ZapretDesktop-update-" + Guid.NewGuid().ToString("N"));
         UpdateFiles.RequireDistinctTrees(applicationDirectory, jobRoot);
         UpdateFiles.RequireDistinctTrees(applicationDirectory, workspace);
         UpdateFiles.RequireDistinctTrees(workspace, jobRoot);
         if (!Path.GetFullPath(plan.PreparedDirectory).Equals(Path.GetFullPath(workspace), StringComparison.OrdinalIgnoreCase))
             UpdateFiles.RequireChild(workspace, plan.PreparedDirectory);
         UpdateFiles.RequireNoLinks(jobRoot);
-        new DirectoryInfo(jobRoot).Create(JobSecurity());
+        if (isAdministrator)
+        {
+            Directory.CreateDirectory(jobRootParent);
+            new DirectoryInfo(jobRoot).Create(JobSecurity());
+        }
+        else Directory.CreateDirectory(jobRoot);
         var helper = Path.Combine(jobRoot, "apply-update.ps1");
         var manifest = Path.Combine(jobRoot, "update.json");
         var log = Path.Combine(jobRoot, "result.log");
@@ -70,6 +76,45 @@ internal static class DesktopUpdateHelper
         return new(helper, log, backup,
             $"Подготовлено обновление Desktop {plan.Version}. Приложение закроется, установит обновление и запустится снова. Журнал при ошибке: {log}");
     }
+
+    internal static bool IsAdministrator() =>
+        new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+
+    internal static string GetJobRootParent(string applicationDirectory) =>
+        GetJobRootParent(applicationDirectory, IsAdministrator());
+
+    internal static string GetJobRootParent(string applicationDirectory, bool isAdministrator)
+    {
+        if (isAdministrator || IsProtectedSystemDirectory(applicationDirectory))
+        {
+            var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrWhiteSpace(windows))
+                return Path.Combine(windows, "Temp");
+        }
+        return Path.GetTempPath();
+    }
+
+    internal static bool IsProtectedSystemDirectory(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var normalized = NormalizeDirectoryPrefix(path);
+        foreach (var folder in new[]
+        {
+            Environment.SpecialFolder.ProgramFiles,
+            Environment.SpecialFolder.ProgramFilesX86,
+            Environment.SpecialFolder.Windows
+        })
+        {
+            var root = Environment.GetFolderPath(folder);
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            if (normalized.StartsWith(NormalizeDirectoryPrefix(root), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static string NormalizeDirectoryPrefix(string path) =>
+        Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
     internal static DirectorySecurity JobSecurity()
     {
@@ -181,6 +226,16 @@ internal static class DesktopUpdateHelper
                 if ($actual -ne $expected.Value) { throw "Update hash mismatch: $relative" }
             }
         }
+        function Test-ProtectedSystemPath([string]$path) {
+            if ([string]::IsNullOrWhiteSpace($path)) { return $false }
+            $normalized = [IO.Path]::GetFullPath($path).TrimEnd('\', '/') + '\'
+            foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:SystemRoot)) {
+                if ([string]::IsNullOrWhiteSpace($root)) { continue }
+                $prefix = [IO.Path]::GetFullPath($root).TrimEnd('\', '/') + '\'
+                if ($normalized.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+            }
+            return $false
+        }
         function Get-InstallSecurity {
                 $security = New-Object Security.AccessControl.DirectorySecurity
                 $administrators = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
@@ -200,7 +255,8 @@ internal static class DesktopUpdateHelper
             Assert-NoLinks $target
             $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
             $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-            if (-not $preserve -and $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            if (-not $preserve -and $isAdmin -and (Test-ProtectedSystemPath $target)) {
                 [IO.Directory]::CreateDirectory($target, (Get-InstallSecurity)) | Out-Null
             }
             else { [IO.Directory]::CreateDirectory($target) | Out-Null }
@@ -284,7 +340,7 @@ internal static class DesktopUpdateHelper
             [IO.Directory]::Move($job.Replacement, $job.Target)
             $movedNew = $true
             [IO.File]::WriteAllText($job.Log, 'SUCCESS: Desktop updated.')
-            Write-Outcome $true 'Приложение обновлено. Установленный zapret и пользовательские данные сохранены.'
+            Write-Outcome $true 'Приложение обновлено. Установленный zapret и пользовательские данные сохранены — при необходимости обновите zapret отдельно в разделе «Обновления».'
             # The install is committed. Cleanup errors must not roll back a working
             # version, and a successful update must not retain the old app folder.
             $backupCleanupFailed = $false

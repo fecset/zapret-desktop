@@ -1,6 +1,8 @@
 using Zapret.Core;
 using Zapret.Infrastructure;
+using System.Diagnostics;
 using System.Net;
+using System.Runtime.InteropServices;
 
 namespace Zapret.Core.Tests;
 
@@ -118,6 +120,122 @@ public sealed class DiagnosticTests
             new Privilege(), new ActiveProcess(), system);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.RunAsync(cancellation.Token));
+    }
+
+    [Fact]
+    public async Task ReadProcessCommandLineReadsArgumentsFromRealProcessWithoutPowerShell()
+    {
+        var cmdPath = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        var info = new ProcessStartInfo(cmdPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        info.ArgumentList.Add("/d");
+        info.ArgumentList.Add("/c");
+        info.ArgumentList.Add("set /p _= & rem \"spaced arg\" тест-юникод");
+
+        int exitedPid;
+        using (var child = Process.Start(info) ?? throw new InvalidOperationException("Failed to start cmd.exe."))
+        {
+            exitedPid = child.Id;
+            try
+            {
+                Assert.Null(WindowsDiagnosticSystemProbe.ReadProcessCommandLine(child.Id));
+
+                var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "cmd" };
+                var commandLine = WindowsDiagnosticSystemProbe.ReadProcessCommandLine(child.Id, allowed);
+                Assert.NotNull(commandLine);
+                Assert.Contains("spaced arg", commandLine);
+                Assert.Contains("тест-юникод", commandLine);
+            }
+            finally
+            {
+                child.StandardInput.Close();
+                await child.WaitForExitAsync();
+            }
+
+            // Exited process with an open handle still held (ERROR_GEN_FAILURE from QueryFullProcessImageNameW).
+            var afterExitOpenHandle = WindowsDiagnosticSystemProbe.ReadProcessCommandLine(
+                exitedPid, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "cmd" });
+            Assert.Null(afterExitOpenHandle);
+        }
+
+        // Exited process after handle is closed (ERROR_INVALID_PARAMETER from OpenProcess).
+        var afterHandleClosed = WindowsDiagnosticSystemProbe.ReadProcessCommandLine(
+            exitedPid, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "cmd" });
+        Assert.Null(afterHandleClosed);
+    }
+
+    [Fact]
+    public void ReadProcessCommandLineAndBufferDecoderValidateBoundsAndEdgeCases()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDiagnosticSystemProbe.ReadProcessCommandLine(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDiagnosticSystemProbe.ReadProcessCommandLine(-42));
+
+        var headerSize = Marshal.SizeOf<WindowsDiagnosticSystemProbe.UnicodeString>();
+        var emptyBuf = Marshal.AllocHGlobal(headerSize);
+        try
+        {
+            Marshal.StructureToPtr(new WindowsDiagnosticSystemProbe.UnicodeString
+            {
+                Length = 0,
+                MaximumLength = 0,
+                Buffer = IntPtr.Zero
+            }, emptyBuf, false);
+            Assert.Equal(string.Empty, WindowsDiagnosticSystemProbe.DecodeCommandLineBuffer(emptyBuf, (uint)headerSize));
+        }
+        finally { Marshal.FreeHGlobal(emptyBuf); }
+
+        var oddBuf = Marshal.AllocHGlobal(headerSize + 8);
+        try
+        {
+            Marshal.StructureToPtr(new WindowsDiagnosticSystemProbe.UnicodeString
+            {
+                Length = 3,
+                MaximumLength = 4,
+                Buffer = oddBuf + headerSize
+            }, oddBuf, false);
+            Assert.Throws<InvalidDataException>(() => WindowsDiagnosticSystemProbe.DecodeCommandLineBuffer(oddBuf, (uint)(headerSize + 8)));
+        }
+        finally { Marshal.FreeHGlobal(oddBuf); }
+
+        var oobBuf = Marshal.AllocHGlobal(headerSize + 8);
+        try
+        {
+            Marshal.StructureToPtr(new WindowsDiagnosticSystemProbe.UnicodeString
+            {
+                Length = 10,
+                MaximumLength = 10,
+                Buffer = oobBuf + headerSize
+            }, oobBuf, false);
+            Assert.Throws<InvalidDataException>(() => WindowsDiagnosticSystemProbe.DecodeCommandLineBuffer(oobBuf, (uint)(headerSize + 8)));
+        }
+        finally { Marshal.FreeHGlobal(oobBuf); }
+
+        var overlapBuf = Marshal.AllocHGlobal(headerSize + 8);
+        try
+        {
+            Marshal.StructureToPtr(new WindowsDiagnosticSystemProbe.UnicodeString
+            {
+                Length = 4,
+                MaximumLength = 4,
+                Buffer = overlapBuf
+            }, overlapBuf, false);
+            Assert.Throws<InvalidDataException>(() => WindowsDiagnosticSystemProbe.DecodeCommandLineBuffer(overlapBuf, (uint)(headerSize + 8)));
+
+            Marshal.StructureToPtr(new WindowsDiagnosticSystemProbe.UnicodeString
+            {
+                Length = 4,
+                MaximumLength = 4,
+                Buffer = overlapBuf + (headerSize - 2)
+            }, overlapBuf, false);
+            Assert.Throws<InvalidDataException>(() => WindowsDiagnosticSystemProbe.DecodeCommandLineBuffer(overlapBuf, (uint)(headerSize + 8)));
+        }
+        finally { Marshal.FreeHGlobal(overlapBuf); }
     }
 
     private sealed class FakeSystem : IDiagnosticSystemProbe

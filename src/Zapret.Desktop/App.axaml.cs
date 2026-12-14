@@ -1,12 +1,9 @@
 using Avalonia;
-using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls;
-using Avalonia.Platform;
-using Avalonia.Themes.Fluent;
-using Avalonia.Markup.Xaml.Styling;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Zapret.Core;
 using Zapret.Infrastructure;
 
@@ -16,9 +13,10 @@ public sealed class App : Application
 {
     public override void Initialize()
     {
-        Styles.Add(new FluentTheme());
+        AvaloniaXamlLoader.Load(this);
         EngineeringTheme.Install(this);
     }
+
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -47,14 +45,23 @@ public sealed class App : Application
             services.AddSingleton<IUpdateService, GitHubUpdateService>();
             services.AddSingleton<IManagedUpdateService>(provider => new ManagedUpdateService(
                 provider.GetRequiredService<IZapretDistribution>(), provider.GetRequiredService<HttpClient>()));
-            services.AddSingleton<IStrategyTester, PowerShellStrategyTester>();
+            services.AddSingleton<IStrategyTester, NativeStrategyTester>();
             services.AddSingleton<ISettingsStore>(new JsonSettingsStore(Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZapretDesktop", "settings.json")));
             services.AddSingleton<ITelegramProxy, Zapret.TelegramProxy.TelegramProxyServer>();
             services.AddSingleton<ITelegramProxySettingsStore>(new TelegramProxySettingsStore(Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZapretDesktop", "telegram-proxy.json")));
+
+            services.AddSingleton<OperationCoordinator>();
+            services.AddSingleton<EngineViewModel>();
+            services.AddSingleton<StrategiesViewModel>();
+            services.AddSingleton<ListsViewModel>();
+            services.AddSingleton<DiagnosticsViewModel>();
+            services.AddSingleton<SettingsViewModel>();
+            services.AddSingleton<UpdatesViewModel>();
             services.AddSingleton<TelegramProxyViewModel>();
             services.AddSingleton<MainViewModel>();
+
             var provider = services.BuildServiceProvider();
             var vm = provider.GetRequiredService<MainViewModel>();
             var window = new MainWindow(vm);
@@ -80,6 +87,7 @@ public sealed class App : Application
         }
         base.OnFrameworkInitializationCompleted();
     }
+
     private void ConfigureTray(IClassicDesktopStyleApplicationLifetime desktop, MainWindow window, MainViewModel vm)
     {
         var tray = new TrayIcon { Icon = BrandMark.CreateWindowIcon(), ToolTipText = "Zapret Desktop" };
@@ -119,7 +127,8 @@ public sealed class App : Application
         TelegramProxyTrayMenu? proxyMenu = null;
         if (vm.TelegramProxy is { } proxy)
         {
-            proxyMenu = new TelegramProxyTrayMenu(proxy, window.OpenTelegramProxy, uri => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }));
+            proxyMenu = new TelegramProxyTrayMenu(proxy, window.OpenTelegramProxy,
+                uri => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }));
             menu.Items.Insert(menu.Items.Count - 1, new NativeMenuItem { Header = "Telegram прокси", Menu = proxyMenu.Menu });
         }
         tray.Menu = menu;
@@ -131,6 +140,7 @@ public sealed class App : Application
             tray.IsVisible = false;
             tray.Dispose();
         };
+
         void UpdateTray()
         {
             var state = vm.Status?.State ?? ZapretRunState.Stopped;
@@ -150,16 +160,22 @@ public sealed class App : Application
             foreach (var (item, choice) in strategyChoices)
                 choice.IsChecked = item.Id == vm.SelectedStrategy?.Id;
         }
+
         vm.PropertyChanged += (_, _) => Dispatcher.UIThread.Post(UpdateTray);
+
         void AddStrategyChoice(ZapretStrategy item)
         {
             if (strategyChoices.Any(x => x.Strategy.Id == item.Id)) return;
-            var choice = new NativeMenuItem { Header = item.DisplayName,
-                ToggleType = MenuItemToggleType.Radio };
+            var choice = new NativeMenuItem
+            {
+                Header = item.DisplayName,
+                ToggleType = MenuItemToggleType.Radio
+            };
             choice.Click += async (_, _) => await vm.SelectAsync(item);
             choices.Items.Add(choice);
             strategyChoices.Add((item, choice));
         }
+
         foreach (var item in vm.Strategies) AddStrategyChoice(item);
         vm.Strategies.CollectionChanged += (_, e) =>
         {
@@ -189,6 +205,7 @@ public sealed class App : Application
         };
         UpdateTray();
     }
+
     private static string FindDistribution()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

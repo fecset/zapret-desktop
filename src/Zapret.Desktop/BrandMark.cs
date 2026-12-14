@@ -5,10 +5,10 @@ using Avalonia.Platform;
 
 namespace Zapret.Desktop;
 
-internal static class BrandMark
+public static class BrandMark
 {
     // Matches the single master artwork in Assets/app.svg.
-    private static readonly Geometry Bolt = Geometry.Parse("M157 38 L58 132 H121 L94 218 L198 112 H136 Z");
+    public static readonly Geometry Bolt = Geometry.Parse("M157 38 L58 132 H121 L94 218 L198 112 H136 Z");
     public static WindowIcon CreateWindowIcon()
     {
         using var stream = AssetLoader.Open(new Uri("avares://Zapret.Desktop/Assets/app.ico"));

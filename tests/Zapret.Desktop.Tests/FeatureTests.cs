@@ -113,6 +113,24 @@ public sealed class FeatureTests
         Assert.Equal("test", app.ViewModel.LastDistributionUpdate!.Version);
     }
 
+    [Fact]
+    public async Task DesktopUpdateOutcomeShowsUpstreamHintWhenNewerZapretIsAvailable()
+    {
+        var outcome = new DesktopUpdateOutcome(true, "0.5.4", "Приложение обновлено.");
+        using var app = new TestApplication(managedUpdates: new MemoryUpdates(outcome: outcome), updateService: new AvailableUpdates());
+        await app.ViewModel.InitializeAsync();
+        Assert.False(app.ViewModel.Updates.ShowDesktopOutcomeUpstreamHint);
+
+        await app.ViewModel.CheckUpdatesAsync();
+        Assert.True(app.ViewModel.Updates.ShowDesktopOutcomeUpstreamHint);
+        Assert.Contains("old", app.ViewModel.Updates.DesktopOutcomeUpstreamHint);
+        Assert.Contains("test", app.ViewModel.Updates.DesktopOutcomeUpstreamHint);
+
+        await app.ViewModel.UpdateDistributionAsync();
+        Assert.False(app.ViewModel.Updates.ShowDesktopOutcomeUpstreamHint);
+        Assert.Equal("", app.ViewModel.Updates.DesktopOutcomeUpstreamHint);
+    }
+
     private sealed class AvailableUpdates : IUpdateService
     {
         public Task<UpdateInfo> CheckUpstreamAsync(CancellationToken cancellationToken = default) =>

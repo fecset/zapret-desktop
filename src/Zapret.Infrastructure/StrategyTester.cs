@@ -1,161 +1,203 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Text;
 using System.Text.RegularExpressions;
 using Zapret.Core;
 
 namespace Zapret.Infrastructure;
 
-public sealed class PowerShellStrategyTester : IStrategyTester
+public sealed class NativeStrategyTester : IStrategyTester
 {
+    internal static readonly IReadOnlyList<StrategyTarget> DefaultTargets =
+    [
+        new("Discord Main", "https://discord.com", "discord.com"),
+        new("Discord Gateway", "https://gateway.discord.gg", "gateway.discord.gg"),
+        new("Discord CDN", "https://cdn.discordapp.com", "cdn.discordapp.com"),
+        new("Discord Updates", "https://updates.discord.com", "updates.discord.com"),
+        new("YouTube Web", "https://www.youtube.com", "www.youtube.com"),
+        new("YouTube Short", "https://youtu.be", "youtu.be"),
+        new("YouTube Image", "https://i.ytimg.com", "i.ytimg.com"),
+        new("YouTube Video Redirect", "https://redirector.googlevideo.com", "redirector.googlevideo.com"),
+        new("Google Main", "https://www.google.com", "www.google.com"),
+        new("Google Gstatic", "https://www.gstatic.com", "www.gstatic.com"),
+        new("Cloudflare Web", "https://www.cloudflare.com", "www.cloudflare.com"),
+        new("Cloudflare CDN", "https://cdnjs.cloudflare.com", "cdnjs.cloudflare.com"),
+        new("Cloudflare DNS 1.1.1.1", null, "1.1.1.1"),
+        new("Cloudflare DNS 1.0.0.1", null, "1.0.0.1"),
+        new("Google DNS 8.8.8.8", null, "8.8.8.8"),
+        new("Google DNS 8.8.4.4", null, "8.8.4.4"),
+        new("Quad9 DNS 9.9.9.9", null, "9.9.9.9")
+    ];
+
+    private static readonly Regex TargetLinePattern = new(@"^\s*(\w+)\s*=\s*""(.+)""\s*$", RegexOptions.Compiled);
+
     private readonly IZapretDistribution distribution;
     private readonly IServiceManager service;
     private readonly IZapretProcessManager process;
     private readonly IPrivilegeService privilege;
     private readonly IStrategyProvider strategies;
-    private readonly Func<CancellationToken, Task<string>> scriptSource;
-    private Process? activeRunner;
+    private readonly IStrategyTargetProbe probe;
+    private int activeRun;
 
-    public PowerShellStrategyTester(IZapretDistribution distribution, IServiceManager service,
+    public NativeStrategyTester(IZapretDistribution distribution, IServiceManager service,
         IZapretProcessManager process, IPrivilegeService privilege, IStrategyProvider strategies)
-        : this(distribution, service, process, privilege, strategies, DesktopStrategyScript.ReadSourceAsync) { }
+        : this(distribution, service, process, privilege, strategies, new NativeStrategyTargetProbe()) { }
 
-    internal PowerShellStrategyTester(IZapretDistribution distribution, IServiceManager service,
+    internal NativeStrategyTester(IZapretDistribution distribution, IServiceManager service,
         IZapretProcessManager process, IPrivilegeService privilege, IStrategyProvider strategies,
-        Func<CancellationToken, Task<string>> scriptSource)
+        IStrategyTargetProbe probe)
     {
-        this.distribution = distribution;
-        this.service = service;
-        this.process = process;
-        this.privilege = privilege;
-        this.strategies = strategies;
-        this.scriptSource = scriptSource;
+        this.distribution = distribution ?? throw new ArgumentNullException(nameof(distribution));
+        this.service = service ?? throw new ArgumentNullException(nameof(service));
+        this.process = process ?? throw new ArgumentNullException(nameof(process));
+        this.privilege = privilege ?? throw new ArgumentNullException(nameof(privilege));
+        this.strategies = strategies ?? throw new ArgumentNullException(nameof(strategies));
+        this.probe = probe ?? throw new ArgumentNullException(nameof(probe));
     }
 
     public async Task<StrategyTestResult> RunAsync(IProgress<string> progress,
         IProgress<StrategyCheckProgress> strategyProgress, CancellationToken cancellationToken = default)
     {
-        if (activeRunner is not null)
+        ArgumentNullException.ThrowIfNull(progress);
+        ArgumentNullException.ThrowIfNull(strategyProgress);
+
+        if (Interlocked.CompareExchange(ref activeRun, 1, 0) != 0)
             throw new InvalidOperationException("Предыдущий тест стратегий ещё не завершён. Дождитесь его остановки.");
-        await RecoverInterruptedTestAsync(cancellationToken);
-        if (!privilege.IsAdministrator) throw new UnauthorizedAccessException("Для автоподбора нужны права администратора.");
-        if (await service.GetStatusAsync(cancellationToken) != "NotInstalled")
-            throw new InvalidOperationException("Перед автоподбором удалите службу zapret на странице настроек.");
-        if ((await process.GetStatusAsync(cancellationToken)).State != ZapretRunState.Stopped)
-            throw new InvalidOperationException("Перед автоподбором остановите Zapret.");
-        var available = (await strategies.GetStrategiesAsync(cancellationToken)).ToDictionary(
-            item => Path.GetFileName(item.SourceFile), StringComparer.OrdinalIgnoreCase);
-        using var script = await DesktopStrategyScript.CreateAsync(await scriptSource(cancellationToken), cancellationToken);
-        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
-        {
-            WorkingDirectory = distribution.Root, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
-        };
-        foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.Path,
-            "-DesktopMode", "-DistributionRoot", distribution.Root })
-            info.ArgumentList.Add(arg);
-        var runner = Process.Start(info) ?? throw new InvalidOperationException("Не удалось запустить PowerShell для теста стратегий.");
-        activeRunner = runner;
-        async Task ReplyAsync(string value)
-        {
-            await runner.StandardInput.WriteLineAsync(value);
-            await runner.StandardInput.FlushAsync();
-        }
-        string? results = null;
-        string? currentFile = null;
-        var expectingResult = false;
-        var completed = new Dictionary<string, StrategyCheckProgress>(StringComparer.OrdinalIgnoreCase);
-        string? BestCompleted() => completed.Values.Where(check => check.HttpOk > 0 || check.PingOk > 0)
+
+        var completed = new List<StrategyCheckProgress>();
+        var completedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reports = new List<(string Config, IReadOnlyList<TargetProbeResult> Targets)>();
+        string? resultFile = null;
+        string? runningFile = null;
+
+        string? BestCompleted() => completed
+            .Where(check => check.HttpOk > 0 || check.PingOk > 0)
             .OrderByDescending(check => check.HttpOk)
-            .ThenByDescending(check => check.PingOk).FirstOrDefault()?.FileName;
+            .ThenByDescending(check => check.PingOk)
+            .FirstOrDefault()?.FileName;
+
         try
         {
-            while (await runner.StandardOutput.ReadLineAsync(cancellationToken) is { } line)
+            await RecoverInterruptedTestAsync(cancellationToken);
+
+            if (!privilege.IsAdministrator)
+                throw new UnauthorizedAccessException("Для автоподбора нужны права администратора.");
+            if (await service.GetStatusAsync(cancellationToken) != "NotInstalled")
+                throw new InvalidOperationException("Перед автоподбором удалите службу zapret на странице настроек.");
+            if ((await process.GetStatusAsync(cancellationToken)).State != ZapretRunState.Stopped)
+                throw new InvalidOperationException("Перед автоподбором остановите Zapret.");
+
+            var available = await strategies.GetStrategiesAsync(cancellationToken);
+            if (available.Count == 0)
+                throw new InvalidOperationException("Не найдены стратегии general*.bat для автоподбора.");
+
+            var targets = await LoadTargetsAsync(progress, cancellationToken);
+            var maxNameLen = Math.Max(10, targets.Max(t => t.Name.Length));
+            var maxParallel = Math.Clamp(Environment.ProcessorCount * 2, 8, 16);
+
+            for (var i = 0; i < available.Count; i++)
             {
-                if (line == "__ZD_STOP__")
+                cancellationToken.ThrowIfCancellationRequested();
+                var strategy = available[i];
+                var fileName = Path.GetFileName(strategy.SourceFile);
+
+                progress.Report($"  [{i + 1}/{available.Count}] {fileName}");
+
+                await StopOwnedSafelyAsync(progress);
+
+                progress.Report($"  > Starting config {fileName}...");
+                runningFile = fileName;
+                strategyProgress.Report(new(fileName, StrategyCheckState.Running));
+
+                try
                 {
-                    expectingResult = false;
-                    try { await process.StopOwnedAsync(); }
-                    catch (Exception ex) { progress.Report("[ERROR] Не удалось остановить winws: " + ex.Message); }
-                    await ReplyAsync("OK");
+                    await process.StartAsync(strategy, cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    runningFile = null;
+                    strategyProgress.Report(new(fileName, StrategyCheckState.Failed));
+                    progress.Report("[ERROR] " + ex.Message);
                     continue;
                 }
-                if (line.StartsWith("__ZD_START__|", StringComparison.Ordinal))
+
+                try
                 {
-                    var fileName = line["__ZD_START__|".Length..];
-                    currentFile = fileName;
-                    expectingResult = false;
-                    strategyProgress.Report(new(fileName, StrategyCheckState.Running));
-                    try
+                    progress.Report("  > Running tests...");
+                    var targetResults = await probe.ProbeAllAsync(strategy, targets, maxParallel, cancellationToken);
+
+                    foreach (var targetResult in targetResults)
+                        progress.Report(FormatTargetLine(targetResult, maxNameLen));
+
+                    var summary = Summarize(fileName, targetResults);
+                    runningFile = null;
+                    reports.Add((fileName, targetResults));
+                    if (completedNames.Add(fileName))
                     {
-                        if (!available.TryGetValue(fileName, out var strategy))
-                            throw new InvalidOperationException($"Стратегия {fileName} не найдена или не поддерживается.");
-                        await process.StartAsync(strategy, cancellationToken);
-                        expectingResult = true;
-                        await ReplyAsync("OK");
+                        completed.Add(summary);
+                        strategyProgress.Report(summary);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        strategyProgress.Report(new(fileName, StrategyCheckState.Failed));
-                        progress.Report("[ERROR] " + ex.Message);
-                        await ReplyAsync("FAIL");
-                    }
-                    continue;
                 }
-                if (line.StartsWith("__ZD_RESULT__|", StringComparison.Ordinal))
+                finally
                 {
-                    var fields = line.Split('|');
-                    if (fields.Length == 7 && expectingResult && string.Equals(currentFile, fields[1], StringComparison.OrdinalIgnoreCase) &&
-                        available.ContainsKey(fields[1]) && int.TryParse(fields[2], out var httpOk) &&
-                        int.TryParse(fields[3], out var httpFailed) && int.TryParse(fields[4], out var unsupported) &&
-                        int.TryParse(fields[5], out var pingOk) && int.TryParse(fields[6], out var pingFailed) &&
-                        httpOk >= 0 && httpFailed >= 0 && unsupported >= 0 && pingOk >= 0 && pingFailed >= 0)
-                    {
-                        var result = new StrategyCheckProgress(fields[1], StrategyCheckState.Completed,
-                            httpOk, httpFailed, unsupported, pingOk, pingFailed);
-                        expectingResult = false;
-                        if (completed.TryAdd(fields[1], result)) strategyProgress.Report(result);
-                    }
-                    continue;
+                    await StopOwnedSafelyAsync(progress);
                 }
-                if (line.Contains("Strategy failed to start", StringComparison.OrdinalIgnoreCase) && currentFile is not null)
-                {
-                    expectingResult = false;
-                    strategyProgress.Report(new(currentFile, StrategyCheckState.Failed));
-                }
-                progress.Report(line);
-                if (line.StartsWith("Results saved to ", StringComparison.OrdinalIgnoreCase)) results = line[17..].Trim();
             }
-            var error = await runner.StandardError.ReadToEndAsync(cancellationToken);
-            if (error.Length > 0) progress.Report(error);
-            await runner.WaitForExitAsync(cancellationToken);
-            if (runner.ExitCode != 0) throw new InvalidOperationException($"Тестовый скрипт завершился с кодом {runner.ExitCode}: {error}");
-            return new(BestCompleted(), results ?? "");
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            progress.Report("All tests finished.");
+            progress.Report("=== ANALYTICS ===");
+            var maxConfigLen = completed.Count > 0 ? completed.Max(x => x.FileName.Length) : 10;
+            foreach (var check in completed)
+                progress.Report(FormatAnalyticsLine(check, maxConfigLen));
+
+            var best = BestCompleted();
+            progress.Report($"Best config: {best ?? "none"}");
+
+            resultFile = await SaveReportAsync(reports, completed, best, maxConfigLen, cancellationToken);
+            progress.Report($"Results saved to {resultFile}");
+
+            return new StrategyTestResult(best, resultFile);
         }
-        catch (Exception ex) when (cancellationToken.IsCancellationRequested && ex is OperationCanceledException or IOException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return new(BestCompleted(), results ?? "", Cancelled: true);
+            if (runningFile is not null)
+            {
+                strategyProgress.Report(new(runningFile, StrategyCheckState.Cancelled));
+                runningFile = null;
+            }
+            return new StrategyTestResult(BestCompleted(), resultFile ?? "", Cancelled: true);
         }
         finally
         {
-            await RecoverInterruptedTestAsync();
+            await StopOwnedSafelyAsync(progress);
+            try
+            {
+                await RecoverInterruptedTestAsync(CancellationToken.None);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref activeRun, 0);
+            }
         }
     }
+
     public async Task RecoverInterruptedTestAsync(CancellationToken cancellationToken = default)
     {
-        if (activeRunner is { } runner)
-        {
-            if (!runner.HasExited) runner.Kill(entireProcessTree: true);
-            await runner.WaitForExitAsync(cancellationToken);
-            await process.StopOwnedAsync(cancellationToken);
-            runner.Dispose();
-            activeRunner = null;
-        }
         var flag = Path.Combine(distribution.Root, "ipset_switched.flag");
         if (!File.Exists(flag)) return;
+
         var backup = Path.Combine(distribution.ListsDirectory, "ipset-all.test-backup.txt");
         var target = Path.Combine(distribution.ListsDirectory, "ipset-all.txt");
         if (!File.Exists(backup))
             throw new InterruptedTestRecoveryException("Тестовая копия IPSet отсутствует. Откройте «Настройки → Резервные копии» и восстановите выбранную копию перед запуском Zapret.");
+
         SafePaths.RequireDirectFile(distribution.Root, backup);
         await AtomicFiles.WriteBytesAsync(target, await File.ReadAllBytesAsync(backup, cancellationToken), cancellationToken);
         File.Delete(flag);
@@ -164,14 +206,20 @@ public sealed class PowerShellStrategyTester : IStrategyTester
 
     public async Task ConfirmRestoredIpSetAsync(CancellationToken cancellationToken = default)
     {
-        if (activeRunner is not null) throw new InvalidOperationException("Сначала завершите тест стратегий.");
+        if (Volatile.Read(ref activeRun) != 0)
+            throw new InvalidOperationException("Сначала завершите тест стратегий.");
+
         var flag = Path.Combine(distribution.Root, "ipset_switched.flag");
         if (!File.Exists(flag)) return;
         SafePaths.RequireDirectFile(distribution.Root, flag);
+
         if (File.Exists(Path.Combine(distribution.ListsDirectory, "ipset-all.test-backup.txt")))
             throw new InvalidOperationException("Тестовая копия снова доступна. Повторите автоматическое восстановление.");
+
         var file = SafePaths.RequireDirectFile(distribution.Root, Path.Combine(distribution.ListsDirectory, "ipset-all.txt"));
-        if (new FileInfo(file).Length > 16 * 1024 * 1024) throw new InvalidDataException("Восстановленный IPSet слишком большой.");
+        if (new FileInfo(file).Length > 16 * 1024 * 1024)
+            throw new InvalidDataException("Восстановленный IPSet слишком большой.");
+
         var text = await File.ReadAllTextAsync(file, cancellationToken);
         foreach (var line in text.Split('\n'))
         {
@@ -184,67 +232,411 @@ public sealed class PowerShellStrategyTester : IStrategyTester
                     (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128)))
                 throw new InvalidDataException("В выбранной копии некорректный IPSet. Выберите другую резервную копию.");
         }
+
         cancellationToken.ThrowIfCancellationRequested();
         SafePaths.RequireDirectFile(distribution.Root, flag);
         File.Delete(flag);
     }
-}
 
-public sealed class CompletedStrategyTracker
-{
-    private static readonly Regex Header = new(@"^\s*\[\d+/\d+\]\s+(?<name>.+\.bat)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex Success = new(@"(?:HTTP|TLS1\.2|TLS1\.3):OK\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex Ping = new(@"Ping:\s*(?<result>\d[\d\s,.]*\s*ms)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private string? current;
-    private bool sawResult;
-    private int score;
-    private int pingScore;
-    private int bestScore = -1;
-    private int bestPing = -1;
-    public string? BestStrategy { get; private set; }
-    public int CompletedCount { get; private set; }
-
-    public void Observe(string line)
+    internal async Task<IReadOnlyList<StrategyTarget>> LoadTargetsAsync(IProgress<string> progress, CancellationToken cancellationToken)
     {
-        var header = Header.Match(line);
-        if (header.Success)
+        var targetsFile = Path.Combine(distribution.Root, "utils", "targets.txt");
+        if (File.Exists(targetsFile))
         {
-            Commit();
-            current = header.Groups["name"].Value.Trim();
-            sawResult = false;
-            score = pingScore = 0;
-            return;
+            SafePaths.RequireDirectFile(distribution.Root, targetsFile);
+            var lines = await File.ReadAllLinesAsync(targetsFile, cancellationToken);
+            var parsed = ParseTargets(lines);
+            if (parsed.Count > 0)
+            {
+                progress.Report($"[INFO] Loaded targets from targets.txt ({parsed.Count})");
+                return parsed;
+            }
         }
-        if (line.Contains("All tests finished.", StringComparison.OrdinalIgnoreCase))
-        {
-            Commit();
-            current = null;
-            return;
-        }
-        if (current is null) return;
-        if (line.Contains("Strategy failed to start", StringComparison.OrdinalIgnoreCase))
-        {
-            current = null;
-            return;
-        }
-        if (!line.Contains("HTTP:", StringComparison.OrdinalIgnoreCase) &&
-            !line.Contains("TLS1.2:", StringComparison.OrdinalIgnoreCase) &&
-            !line.Contains("TLS1.3:", StringComparison.OrdinalIgnoreCase) &&
-            !line.Contains("Ping:", StringComparison.OrdinalIgnoreCase)) return;
-        sawResult = true;
-        score += Success.Matches(line).Count;
-        if (Ping.IsMatch(line)) pingScore++;
+
+        progress.Report("[INFO] targets.txt missing or empty. Using defaults.");
+        return DefaultTargets;
     }
 
-    private void Commit()
+    internal static IReadOnlyList<StrategyTarget> ParseTargets(IEnumerable<string> lines)
     {
-        if (current is null || !sawResult) return;
-        CompletedCount++;
-        if (score > bestScore || score == bestScore && pingScore > bestPing)
+        var ordered = new OrderedDictionary<string, StrategyTarget>(StringComparer.Ordinal);
+        foreach (var rawLine in lines)
         {
-            BestStrategy = current;
-            bestScore = score;
-            bestPing = pingScore;
+            var trimmed = rawLine.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
+
+            var match = TargetLinePattern.Match(rawLine);
+            if (!match.Success) continue;
+
+            var name = match.Groups[1].Value;
+            var value = match.Groups[2].Value.Trim();
+            if (value.Length == 0) continue;
+
+            ordered[name] = ConvertTarget(name, value);
         }
+        return [.. ordered.Values];
+    }
+
+    private static StrategyTarget ConvertTarget(string name, string value)
+    {
+        if (value.StartsWith("PING:", StringComparison.OrdinalIgnoreCase))
+        {
+            var pingTarget = value[5..].Trim();
+            return new StrategyTarget(name, null, pingTarget);
+        }
+
+        var host = Uri.TryCreate(value, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host)
+            ? uri.Host
+            : Regex.Replace(Regex.Replace(value, @"^https?://", "", RegexOptions.IgnoreCase), @"/.*$", "");
+
+        return new StrategyTarget(name, value, host);
+    }
+
+    private async Task StopOwnedSafelyAsync(IProgress<string> progress)
+    {
+        try
+        {
+            await process.StopOwnedAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            progress.Report("[ERROR] Не удалось остановить winws: " + ex.Message);
+        }
+    }
+
+    private static StrategyCheckProgress Summarize(string fileName, IReadOnlyList<TargetProbeResult> targetResults)
+    {
+        int httpOk = 0, httpFailed = 0, unsupported = 0, pingOk = 0, pingFailed = 0;
+        foreach (var result in targetResults)
+        {
+            foreach (var token in result.HttpTokens)
+            {
+                switch (token.Status)
+                {
+                    case TargetCheckStatus.Ok:
+                        httpOk++;
+                        break;
+                    case TargetCheckStatus.Ssl:
+                    case TargetCheckStatus.Error:
+                        httpFailed++;
+                        break;
+                    case TargetCheckStatus.Unsupported:
+                        unsupported++;
+                        break;
+                }
+            }
+
+            if (result.HasPing)
+            {
+                if (result.PingOk) pingOk++;
+                else pingFailed++;
+            }
+        }
+
+        return new StrategyCheckProgress(fileName, StrategyCheckState.Completed,
+            httpOk, httpFailed, unsupported, pingOk, pingFailed);
+    }
+
+    private static string FormatToken(TargetCheckToken token) => token.Status switch
+    {
+        TargetCheckStatus.Ok => $"{token.Label}:OK   ",
+        TargetCheckStatus.Ssl => $"{token.Label}:SSL  ",
+        TargetCheckStatus.Unsupported => $"{token.Label}:UNSUP",
+        _ => $"{token.Label}:ERROR"
+    };
+
+    private static string FormatTargetLine(TargetProbeResult result, int maxNameLen)
+    {
+        var padded = result.Name.PadRight(maxNameLen);
+        if (result.HasUrl && result.HttpTokens.Count > 0)
+        {
+            var tokens = string.Join(' ', result.HttpTokens.Select(FormatToken));
+            return $"  {padded}     {tokens} | Ping: {result.PingResult}";
+        }
+        return $"  {padded}     Ping: {result.PingResult}";
+    }
+
+    private static string FormatAnalyticsLine(StrategyCheckProgress check, int maxConfigLen)
+    {
+        var padded = check.FileName.PadRight(maxConfigLen);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{padded} : HTTP OK: {check.HttpOk,3}, ERR: {check.HttpFailed,3}, UNSUP: {check.Unsupported,3}, Ping OK: {check.PingOk,3}, Fail: {check.PingFailed,3}");
+    }
+
+    private async Task<string> SaveReportAsync(
+        IReadOnlyList<(string Config, IReadOnlyList<TargetProbeResult> Targets)> reports,
+        IReadOnlyList<StrategyCheckProgress> completed,
+        string? best,
+        int maxConfigLen,
+        CancellationToken cancellationToken)
+    {
+        var resultsDir = Path.Combine(distribution.Root, "utils", "test results");
+        var timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
+        var resultFile = Path.Combine(resultsDir, $"test_results_{timestamp}.txt");
+
+        DataProtectionPaths.RequireSafe(distribution.Root, resultFile);
+        Directory.CreateDirectory(resultsDir);
+        DataProtectionPaths.RequireSafe(distribution.Root, resultFile);
+
+        var sb = new StringBuilder();
+        foreach (var (config, targetResults) in reports)
+        {
+            sb.AppendLine($"Config: {config} (Type: standard)");
+            foreach (var target in targetResults)
+            {
+                var http = string.Join(' ', target.HttpTokens.Select(FormatToken));
+                sb.AppendLine($"  {target.Name} : {http} | Ping: {target.PingResult}");
+            }
+            sb.AppendLine();
+        }
+
+        sb.AppendLine("=== ANALYTICS ===");
+        foreach (var check in completed)
+            sb.AppendLine(FormatAnalyticsLine(check, maxConfigLen));
+        sb.AppendLine($"Best strategy: {best}");
+
+        await AtomicFiles.WriteTextAsync(resultFile, sb.ToString(), cancellationToken);
+        return resultFile;
+    }
+}
+
+internal enum TargetCheckStatus
+{
+    Ok,
+    Ssl,
+    Unsupported,
+    Error
+}
+
+internal sealed record StrategyTarget(string Name, string? Url, string PingTarget);
+
+internal sealed record TargetCheckToken(string Label, TargetCheckStatus Status);
+
+internal sealed record TargetProbeResult(
+    string Name,
+    bool HasUrl,
+    IReadOnlyList<TargetCheckToken> HttpTokens,
+    string PingResult,
+    bool PingOk,
+    bool HasPing);
+
+internal interface IStrategyTargetProbe
+{
+    Task<IReadOnlyList<TargetProbeResult>> ProbeAllAsync(
+        ZapretStrategy strategy,
+        IReadOnlyList<StrategyTarget> targets,
+        int maxParallel,
+        CancellationToken cancellationToken);
+}
+
+internal sealed class NativeStrategyTargetProbe : IStrategyTargetProbe
+{
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(4);
+    private const int PingTimeoutMs = 1000;
+
+    public async Task<IReadOnlyList<TargetProbeResult>> ProbeAllAsync(
+        ZapretStrategy strategy,
+        IReadOnlyList<StrategyTarget> targets,
+        int maxParallel,
+        CancellationToken cancellationToken)
+    {
+        using var httpDefaultClient = CreateHttpClient(SslProtocols.None);
+        using var tls12Client = CreateHttpClient(SslProtocols.Tls12);
+        using var tls13Client = CreateHttpClient(SslProtocols.Tls13);
+
+        var results = new TargetProbeResult[targets.Count];
+        using var gate = new SemaphoreSlim(Math.Max(1, maxParallel));
+
+        var tasks = new Task[targets.Count];
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var index = i;
+            var target = targets[i];
+            tasks[i] = Task.Run(async () =>
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    results[index] = await ProbeSingleTargetAsync(
+                        target, httpDefaultClient, tls12Client, tls13Client, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }, cancellationToken);
+        }
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        return results;
+    }
+
+    internal static HttpClient CreateHttpClient(SslProtocols sslProtocols)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.Zero,
+            ConnectTimeout = ConnectTimeout,
+            UseCookies = false,
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                AllowTlsResume = false,
+                EnabledSslProtocols = sslProtocols
+            }
+        };
+        return new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+    }
+
+    internal static async Task<TargetProbeResult> ProbeSingleTargetAsync(
+        StrategyTarget target,
+        HttpClient httpDefaultClient,
+        HttpClient tls12Client,
+        HttpClient tls13Client,
+        CancellationToken cancellationToken)
+    {
+        var tokens = new List<TargetCheckToken>();
+        var hasUrl = !string.IsNullOrWhiteSpace(target.Url);
+        if (hasUrl)
+        {
+            tokens.Add(new("HTTP", await ProbeHttpAsync(httpDefaultClient, target.Url!, HttpVersion.Version11, HttpVersionPolicy.RequestVersionExact, cancellationToken).ConfigureAwait(false)));
+            tokens.Add(new("TLS1.2", await ProbeHttpAsync(tls12Client, target.Url!, HttpVersion.Version11, HttpVersionPolicy.RequestVersionOrLower, cancellationToken).ConfigureAwait(false)));
+            tokens.Add(new("TLS1.3", await ProbeHttpAsync(tls13Client, target.Url!, HttpVersion.Version11, HttpVersionPolicy.RequestVersionOrLower, cancellationToken).ConfigureAwait(false)));
+        }
+
+        var hasPing = !string.IsNullOrWhiteSpace(target.PingTarget);
+        var pingOk = false;
+        var pingResult = "n/a";
+        if (hasPing)
+        {
+            try
+            {
+                using var ping = new Ping();
+                var reply = await ping.SendPingAsync(target.PingTarget, PingTimeoutMs).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (reply.Status == IPStatus.Success)
+                {
+                    pingOk = true;
+                    pingResult = string.Create(CultureInfo.InvariantCulture, $"{reply.RoundtripTime} ms");
+                }
+                else
+                {
+                    pingResult = "Timeout";
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                pingResult = "Timeout";
+            }
+        }
+
+        return new TargetProbeResult(target.Name, hasUrl, tokens, pingResult, pingOk, hasPing);
+    }
+
+    internal static async Task<TargetCheckStatus> ProbeHttpAsync(
+        HttpClient client,
+        string url,
+        Version httpVersion,
+        HttpVersionPolicy versionPolicy,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                return TargetCheckStatus.Error;
+
+            using var request = new HttpRequestMessage(HttpMethod.Head, uri)
+            {
+                Version = httpVersion,
+                VersionPolicy = versionPolicy
+            };
+            request.Headers.ConnectionClose = true;
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(RequestTimeout);
+
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+            // Any HTTP status code received (including 301/302/403/404) proves DPI did not block the connection.
+            _ = response.StatusCode;
+            return TargetCheckStatus.Ok;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return TargetCheckStatus.Error;
+        }
+        catch (Exception ex)
+        {
+            return ClassifyException(ex);
+        }
+    }
+
+    internal static TargetCheckStatus ClassifyException(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is NotSupportedException or PlatformNotSupportedException)
+                return TargetCheckStatus.Unsupported;
+
+            if (current is Win32Exception win32 && IsUnsupportedSChannelCode(win32.NativeErrorCode))
+                return TargetCheckStatus.Unsupported;
+
+            if (current.Message.Contains("not supported", StringComparison.OrdinalIgnoreCase) ||
+                current.Message.Contains("unsupported protocol", StringComparison.OrdinalIgnoreCase) ||
+                current.Message.Contains("does not support", StringComparison.OrdinalIgnoreCase))
+                return TargetCheckStatus.Unsupported;
+        }
+
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is AuthenticationException)
+                return TargetCheckStatus.Ssl;
+
+            if (current is HttpRequestException httpEx &&
+                httpEx.HttpRequestError is HttpRequestError.SecureConnectionError or HttpRequestError.NameResolutionError)
+                return TargetCheckStatus.Ssl;
+        }
+
+        return TargetCheckStatus.Error;
+    }
+
+    private static bool IsUnsupportedSChannelCode(int nativeErrorCode) =>
+        nativeErrorCode == unchecked((int)0x80090302) || // SEC_E_UNSUPPORTED_FUNCTION
+        nativeErrorCode == unchecked((int)0x80090331);   // SEC_E_ALGORITHM_MISMATCH
+}
+
+internal sealed record ProcessOutputResult(int ExitCode, string StandardOutput, string StandardError);
+
+internal static class ProcessOutputReader
+{
+    public static async Task<ProcessOutputResult> ReadToEndAsync(Process process, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+
+        var stdoutTask = process.StartInfo.RedirectStandardOutput
+            ? process.StandardOutput.ReadToEndAsync(cancellationToken)
+            : Task.FromResult(string.Empty);
+        var stderrTask = process.StartInfo.RedirectStandardError
+            ? process.StandardError.ReadToEndAsync(cancellationToken)
+            : Task.FromResult(string.Empty);
+
+        await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+
+        return new ProcessOutputResult(
+            process.ExitCode,
+            await stdoutTask.ConfigureAwait(false),
+            await stderrTask.ConfigureAwait(false));
     }
 }

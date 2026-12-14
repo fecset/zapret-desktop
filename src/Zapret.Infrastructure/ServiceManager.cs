@@ -74,9 +74,30 @@ public sealed class ScServiceManager : IServiceManager
         RequireNoConflictingWinws();
         var commandLine = BuildCommandLine(strategy);
         await EnsureSuccessAsync(["create", Name, "binPath=", commandLine, "DisplayName=", "zapret", "start=", "auto"], cancellationToken);
-        await EnsureSuccessAsync(["description", Name, "Zapret DPI bypass software"], cancellationToken);
-        system.SetStrategyName(strategy.Name);
-        await StartAsync(cancellationToken);
+        var created = true;
+        try
+        {
+            await EnsureSuccessAsync(["description", Name, "Zapret DPI bypass software"], cancellationToken);
+            system.SetStrategyName(strategy.Name);
+            await StartAsync(cancellationToken);
+        }
+        catch (Exception failure) when (created)
+        {
+            try
+            {
+                var state = await GetStatusAsync(CancellationToken.None);
+                if (state is not ("Stopped" or "NotInstalled"))
+                    await system.RunAsync(["stop", Name], CancellationToken.None);
+                var (deleteCode, deleteOutput) = await system.RunAsync(["delete", Name], CancellationToken.None);
+                if (deleteCode is not (0 or 1060 or 1072))
+                    throw new InvalidOperationException($"Не удалось удалить службу zapret при откате (код {deleteCode}): {deleteOutput}");
+            }
+            catch (Exception rollbackEx)
+            {
+                throw new AggregateException($"Не удалось установить службу zapret и откатить её создание: {failure.Message}", failure, rollbackEx);
+            }
+            throw;
+        }
     }
     public async Task UpdateStrategyAsync(ZapretStrategy strategy, CancellationToken cancellationToken = default)
     {

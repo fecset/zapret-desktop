@@ -1,0 +1,181 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Zapret.Desktop"
+             x:Class="Zapret.Desktop.TelegramProxyView"
+             x:DataType="local:MainViewModel">
+  <StackPanel Spacing="{Binding PageSpacing}">
+    <StackPanel Spacing="{Binding HeadingSpacing}" Margin="{Binding HeadingMargin}">
+      <TextBlock Text="Telegram прокси" FontSize="27" FontWeight="Medium" Height="40" />
+      <TextBlock Text="Прокси для Telegram Desktop"
+                 FontSize="13" MinHeight="20"
+                 Foreground="{DynamicResource Engineering.secondary}"
+                 TextWrapping="Wrap" />
+    </StackPanel>
+
+    <local:EngineeringSection SectionPadding="20" IsVisible="{Binding !HasTelegramProxy}">
+      <TextBlock Text="Telegram прокси недоступен." FontSize="13" />
+    </local:EngineeringSection>
+
+    <StackPanel Name="TelegramContentRoot"
+                Spacing="{Binding PageSpacing}"
+                IsVisible="{Binding HasTelegramProxy}">
+      <!-- Hero -->
+      <local:EngineeringSection SectionPadding="20">
+        <StackPanel Spacing="10">
+          <StackPanel Orientation="Horizontal" Spacing="12">
+            <local:TelegramMark Width="28" Height="28"
+                                Foreground="{DynamicResource Engineering.secondary}" />
+            <Border Name="TelegramStatusPill"
+                    Padding="10,4" MinWidth="220" Height="26"
+                    HorizontalAlignment="Left"
+                    Background="{DynamicResource Engineering.active}">
+              <Grid ColumnDefinitions="6,*" ColumnSpacing="8" VerticalAlignment="Center">
+                <Border Name="TelegramStatusDot" Width="6" Height="6" CornerRadius="3" VerticalAlignment="Center" />
+                <TextBlock Name="TelegramStatusText"
+                           Grid.Column="1"
+                           AutomationProperties.AutomationId="TelegramStatus"
+                           FontSize="12" LineHeight="18"
+                           VerticalAlignment="Center" />
+              </Grid>
+            </Border>
+          </StackPanel>
+          <TextBlock Name="TelegramEndpointText" FontSize="13" Foreground="{DynamicResource Engineering.secondary}" TextWrapping="Wrap" />
+          <TextBlock Name="TelegramTrafficText" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" TextWrapping="Wrap" />
+          <ProgressBar Name="TelegramProgressBar" IsIndeterminate="True" Height="4" IsVisible="False" />
+          <local:ActionButton Name="TelegramToggleButton"
+                              AutomationProperties.AutomationId="TelegramToggle"
+                              Width="264"
+                              HorizontalAlignment="Left"
+                              Classes="engineering"
+                              Click="OnToggleClick" />
+          <TextBlock Name="TelegramErrorText"
+                     AutomationProperties.AutomationId="TelegramError"
+                     FontSize="13"
+                     Foreground="{DynamicResource Engineering.bad}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </local:EngineeringSection>
+
+      <!-- Connection -->
+      <local:EngineeringSection SectionPadding="20">
+        <StackPanel Spacing="10">
+          <TextBlock Text="Подключение Telegram" FontSize="17" FontWeight="Medium" />
+          <TextBlock Name="TelegramAddressText" FontSize="13" TextWrapping="Wrap" />
+          <TextBlock Text="Ключ" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+          <Grid ColumnDefinitions="*,44" ColumnSpacing="8" Width="520" HorizontalAlignment="Left">
+            <TextBox Name="TelegramKeyBox"
+                     Classes="engineering"
+                     PlaceholderText="Создаётся при запуске"
+                     IsReadOnly="True"
+                     AutomationProperties.Name="Ключ подключения Telegram"
+                     AutomationProperties.AutomationId="TelegramKey" />
+            <local:ActionButton Name="TelegramRegenerateButton"
+                                Grid.Column="1"
+                                Classes="engineering primary icon"
+                                AutomationProperties.Name="Обновить ключ"
+                                AutomationProperties.AutomationId="TelegramRegenerateKey"
+                                ToolTip.Tip="Обновить ключ и переподключить прокси. Telegram потребуется подключить заново."
+                                AutomationProperties.HelpText="Создаёт новый ключ. Работающий прокси перезапустится; подключите Telegram заново."
+                                Click="OnRegenerateKeyClick">
+              <PathIcon Data="{x:Static local:FluentIcons.Regenerate}" Width="20" Height="20"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </local:ActionButton>
+          </Grid>
+          <TextBlock Name="TelegramKeyNoticeText"
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     IsVisible="False"
+                     TextWrapping="Wrap" />
+          <local:ActionButton Name="TelegramOpenButton"
+                              Content="Открыть в Telegram"
+                              Classes="engineering primary"
+                              HorizontalAlignment="Left"
+                              Click="OnOpenInTelegramClick" />
+        </StackPanel>
+      </local:EngineeringSection>
+
+      <!-- Statistics -->
+      <local:EngineeringSection SectionPadding="20">
+        <StackPanel Spacing="8">
+          <TextBlock Text="Статистика" FontSize="17" FontWeight="Medium" />
+          <TextBlock Name="TelegramStatisticsText"
+                     AutomationProperties.AutomationId="TelegramStatistics"
+                     FontSize="13"
+                     TextWrapping="Wrap" />
+          <TextBlock Name="TelegramLastIssueText"
+                     FontSize="12"
+                     Foreground="{DynamicResource Engineering.secondary}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </local:EngineeringSection>
+
+      <!-- Settings Expander -->
+      <local:EngineeringSection SectionPadding="20">
+        <Expander Name="TelegramSettingsExpander"
+                  Header="Настройки прокси"
+                  HorizontalAlignment="Stretch">
+          <StackPanel Spacing="12">
+            <CheckBox Name="AutoStartCheck" Classes="engineering" Content="Запускать вместе с Zapret Desktop" />
+            <StackPanel Spacing="5">
+              <TextBlock Text="Локальный порт" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+              <TextBox Name="PortBox"
+                       Classes="engineering"
+                       PlaceholderText="1443"
+                       Width="160"
+                       HorizontalAlignment="Left"
+                       AutomationProperties.Name="Локальный порт" />
+            </StackPanel>
+            <CheckBox Name="VerboseCheck" Classes="engineering" Content="Подробный журнал" />
+            <CheckBox Name="CfProxyCheck" Classes="engineering" Content="Резервный маршрут CfProxy" />
+            <CheckBox Name="Http2MediaCheck" Classes="engineering" Content="HTTP/2 для фото и видео" />
+            <CheckBox Name="DirectTcpCheck" Classes="engineering" Content="Разрешить прямое TCP-подключение" />
+            <StackPanel Spacing="5">
+              <TextBlock Text="Датацентры Telegram (DC → IP)" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+              <TextBox Name="DcOverridesBox"
+                       Classes="engineering"
+                       PlaceholderText="2:149.154.167.220"
+                       Width="520" Height="112"
+                       HorizontalAlignment="Left"
+                       AcceptsReturn="True"
+                       TextWrapping="NoWrap"
+                       VerticalContentAlignment="Top"
+                       Padding="12,10"
+                       AutomationProperties.Name="Датацентры Telegram (DC → IP)"
+                       AutomationProperties.AutomationId="TelegramDcOverrides" />
+            </StackPanel>
+            <TextBlock Text="Одно правило на строку: номер:IP"
+                       FontSize="12"
+                       Foreground="{DynamicResource Engineering.secondary}" />
+            <StackPanel Spacing="5">
+              <TextBlock Text="Домены CfProxy" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+              <TextBox Name="CfDomainsBox"
+                       Classes="engineering"
+                       PlaceholderText="По умолчанию — список Flowseal"
+                       Width="520"
+                       HorizontalAlignment="Left"
+                       AutomationProperties.Name="Домены CfProxy" />
+            </StackPanel>
+            <StackPanel Spacing="5">
+              <TextBlock Text="Домены Worker" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+              <TextBox Name="WorkerDomainsBox"
+                       Classes="engineering"
+                       PlaceholderText="Необязательно"
+                       Width="520"
+                       HorizontalAlignment="Left"
+                       AutomationProperties.Name="Домены Worker" />
+            </StackPanel>
+            <TextBlock Name="TelegramLocalErrorText"
+                       FontSize="12"
+                       Foreground="{DynamicResource Engineering.bad}"
+                       TextWrapping="Wrap" />
+            <local:ActionButton Name="TelegramSaveButton"
+                                Content="Сохранить настройки"
+                                Classes="engineering"
+                                HorizontalAlignment="Left"
+                                Click="OnSaveClick" />
+          </StackPanel>
+        </Expander>
+      </local:EngineeringSection>
+    </StackPanel>
+  </StackPanel>
+</UserControl>

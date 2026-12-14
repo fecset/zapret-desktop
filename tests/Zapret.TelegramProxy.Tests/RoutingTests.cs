@@ -1,5 +1,7 @@
+using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Text;
 using Zapret.Core;
 using Zapret.TelegramProxy.MtProto;
 using Zapret.TelegramProxy.Routing;
@@ -213,6 +215,275 @@ public sealed class RoutingTests
         await Assert.ThrowsAsync<UpstreamConnectionException>(() => connector.ConnectAsync(Hello(), new TelegramProxyOptions { CfProxy = false, DirectTcp = false }, Ct));
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connector.ConnectAsync(Hello(), new(), cancellation.Token));
+    }
+    [Fact]
+    public void ParseCfDomainsFiltersCommentsWhitespaceInvalidEntriesAndDeduplicates()
+    {
+        Assert.Equal(20, DcRoutes.FallbackCfDomains.Length);
+        Assert.Equal(DcRoutes.FallbackCfDomains, DcRoutes.DefaultCfDomains);
+        Assert.Equal("https://raw.githubusercontent.com/Flowseal/tg-ws-proxy/main/.github/cfproxy-domains.txt", DcRoutes.DefaultCfDomainsUrl);
+
+        var content = string.Join("\r\n", [
+            "\uFEFF# Header comment",
+            "   ",
+            "  Alpha.Example.COM  # inline comment",
+            "alpha.example.com",
+            "BETA.EXAMPLE.ORG",
+            "https://scheme.example",
+            "path.example/sub",
+            "port.example:443",
+            "1.1.1.1",
+            "2001:db8::1",
+            "123.456",
+            "localhost",
+            "-leading.example",
+            "trailing-.example",
+            "dotend.example.",
+            "bad space.example",
+            "sub.domain-1.co.uk"
+        ]);
+        Assert.Equal(["alpha.example.com", "beta.example.org", "sub.domain-1.co.uk"], DcRoutes.ParseCfDomains(content));
+        Assert.Empty(DcRoutes.ParseCfDomains("# only comments\n  \n127.0.0.1\n"));
+
+        var many = string.Join('\n', Enumerable.Range(1, 150).Select(i => $"d{i}.example.com"));
+        var capped = DcRoutes.ParseCfDomains(many);
+        Assert.Equal(128, capped.Length);
+        Assert.Equal("d1.example.com", capped[0]);
+        Assert.Equal("d128.example.com", capped[^1]);
+    }
+    [Fact]
+    public async Task DynamicCfDomainsRouteCfProxyAndRespectExplicitOptionsPrecedence()
+    {
+        var fetchCalls = 0;
+        using var catalog = new CfDomainCatalog(_ =>
+        {
+            Interlocked.Increment(ref fetchCalls);
+            return Task.FromResult("# dynamic\ndyn1.example\ndyn2.example\n");
+        });
+        var seen = new List<RouteTarget>();
+        await using var connector = new UpstreamConnector((target, _, _, _) =>
+        {
+            seen.Add(target);
+            return Task.FromResult<IUpstream>(new NullUpstream(target.Kind));
+        }, shuffle: _ => { }, cfDomainCatalog: catalog);
+
+        var dynamicOptions = CfOnly(new() { Http2Media = false });
+        await using var dynamicResult = await connector.ConnectAsync(Hello(4), dynamicOptions, Ct);
+        Assert.Equal("CfProxy", dynamicResult.Route);
+        Assert.Single(seen);
+        Assert.Equal("kws4.dyn1.example", seen[0].Host);
+        Assert.Equal("dyn1.example", seen[0].Domain);
+        Assert.Equal(1, fetchCalls);
+        // Per-instance catalog must not mutate static DcRoutes.DefaultCfDomains across tests.
+        Assert.Equal(DcRoutes.FallbackCfDomains, DcRoutes.DefaultCfDomains);
+
+        seen.Clear();
+        using var unusedCatalog = new CfDomainCatalog(_ =>
+        {
+            Interlocked.Increment(ref fetchCalls);
+            return Task.FromResult("should-not-fetch.example\n");
+        });
+        await using var explicitConnector = new UpstreamConnector((target, _, _, _) =>
+        {
+            seen.Add(target);
+            return Task.FromResult<IUpstream>(new NullUpstream(target.Kind));
+        }, shuffle: _ => { }, cfDomainCatalog: unusedCatalog);
+
+        await using var explicitResult = await explicitConnector.ConnectAsync(
+            Hello(2), CfOnly(new() { CfDomains = ["explicit.example"], Http2Media = false }), Ct);
+        Assert.Equal("kws2.explicit.example", seen[0].Host);
+        Assert.Equal(1, fetchCalls);
+
+        // Disabled CfProxy or test DC must never trigger CF domain fetching.
+        await Assert.ThrowsAsync<UpstreamConnectionException>(() =>
+            explicitConnector.ConnectAsync(Hello(2, test: true), CfOnly(new() { Http2Media = false }), Ct));
+        await Assert.ThrowsAsync<UpstreamConnectionException>(() =>
+            explicitConnector.ConnectAsync(Hello(2), new TelegramProxyOptions { DcOverrides = [], CfProxy = false, DirectTcp = false }, Ct));
+        Assert.Equal(1, fetchCalls);
+    }
+    [Fact]
+    public async Task CfDomainCatalogCachesWithTtlAndCoalescesConcurrentRefreshes()
+    {
+        var now = DateTimeOffset.Parse("2026-12-14T12:00:00Z");
+        var fetchCalls = 0;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var catalog = new CfDomainCatalog(
+            async ct =>
+            {
+                var call = Interlocked.Increment(ref fetchCalls);
+                await gate.Task.WaitAsync(ct);
+                return call == 1 ? "first.example\n" : "second.example\n";
+            },
+            ttl: TimeSpan.FromHours(1),
+            clock: () => now);
+
+        var pending = Enumerable.Range(0, 8).Select(_ => catalog.GetDomainsAsync(Ct)).ToArray();
+        gate.SetResult();
+        var results = await Task.WhenAll(pending);
+        Assert.Equal(1, fetchCalls);
+        Assert.All(results, r => Assert.Equal(["first.example"], r));
+
+        now = now.AddMinutes(30);
+        Assert.Equal(["first.example"], await catalog.GetDomainsAsync(Ct));
+        Assert.Equal(1, fetchCalls);
+
+        now = now.AddMinutes(31);
+        Assert.Equal(["second.example"], await catalog.GetDomainsAsync(Ct));
+        Assert.Equal(2, fetchCalls);
+    }
+    [Fact]
+    public async Task CfDomainCatalogFallsBackOnErrorsTimeoutsHttpFailuresOversizedPayloadsAndInsecureUrls()
+    {
+        using var networkError = new CfDomainCatalog(_ => throw new HttpRequestException("offline"));
+        Assert.Equal(DcRoutes.FallbackCfDomains, await networkError.GetDomainsAsync(Ct));
+
+        using var timeoutCatalog = new CfDomainCatalog(
+            async ct => { await Task.Delay(TimeSpan.FromSeconds(5), ct); return "late.example\n"; },
+            timeout: TimeSpan.FromMilliseconds(50));
+        Assert.Equal(DcRoutes.FallbackCfDomains, await timeoutCatalog.GetDomainsAsync(Ct));
+
+        using var emptyPayload = new CfDomainCatalog(_ => Task.FromResult("# empty\n\n127.0.0.1\n"));
+        Assert.Equal(DcRoutes.FallbackCfDomains, await emptyPayload.GetDomainsAsync(Ct));
+
+        using var httpErrorHandler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        using var httpErrorCatalog = new CfDomainCatalog(source: "https://example.test/domains.txt", httpHandler: httpErrorHandler);
+        Assert.Equal(DcRoutes.FallbackCfDomains, await httpErrorCatalog.GetDomainsAsync(Ct));
+
+        using var oversizedHandler = new StubHttpMessageHandler(_ =>
+        {
+            var huge = new string('a', CfDomainCatalog.MaxPayloadBytes + 128);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new MemoryStream(Encoding.UTF8.GetBytes(huge))) };
+        });
+        using var oversizedCatalog = new CfDomainCatalog(source: "https://example.test/huge.txt", httpHandler: oversizedHandler);
+        Assert.Equal(DcRoutes.FallbackCfDomains, await oversizedCatalog.GetDomainsAsync(Ct));
+
+        using var insecureSchemeCatalog = new CfDomainCatalog(source: "http://insecure.example/domains.txt");
+        Assert.Equal(DcRoutes.FallbackCfDomains, await insecureSchemeCatalog.GetDomainsAsync(Ct));
+
+        using var insecureRedirectHandler = new StubHttpMessageHandler(_ =>
+        {
+            var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+            redirect.Headers.Location = new Uri("http://downgrade.example/domains.txt");
+            return redirect;
+        });
+        using var insecureRedirectCatalog = new CfDomainCatalog(source: "https://example.test/start.txt", httpHandler: insecureRedirectHandler);
+        Assert.Equal(DcRoutes.FallbackCfDomains, await insecureRedirectCatalog.GetDomainsAsync(Ct));
+
+        using var validRedirectHandler = new StubHttpMessageHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/start.txt")
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("https://cdn.example.test/final.txt");
+                return redirect;
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("redirected.example\n", Encoding.UTF8, "text/plain")
+            };
+        });
+        using var validRedirectCatalog = new CfDomainCatalog(source: "https://example.test/start.txt", httpHandler: validRedirectHandler);
+        Assert.Equal(["redirected.example"], await validRedirectCatalog.GetDomainsAsync(Ct));
+    }
+    [Fact]
+    public async Task CfDomainCatalogLoadsFromConfigurableLocalFileAndEnvironmentOverride()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"cf-domains-{Guid.NewGuid():N}.txt");
+        var previous = Environment.GetEnvironmentVariable("ZAPRET_CF_DOMAINS_URL");
+        try
+        {
+            await File.WriteAllTextAsync(tempFile, "# local override\nlocal-cf.example\n", Ct);
+            Environment.SetEnvironmentVariable("ZAPRET_CF_DOMAINS_URL", tempFile);
+
+            using var catalog = new CfDomainCatalog();
+            var seen = new List<RouteTarget>();
+            await using var connector = new UpstreamConnector((target, _, _, _) =>
+            {
+                seen.Add(target);
+                return Task.FromResult<IUpstream>(new NullUpstream(target.Kind));
+            }, shuffle: _ => { }, cfDomainCatalog: catalog);
+
+            await using var result = await connector.ConnectAsync(Hello(1), CfOnly(new() { Http2Media = false }), Ct);
+            Assert.Equal("CfProxy", result.Route);
+            Assert.Equal("kws1.local-cf.example", seen[0].Host);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ZAPRET_CF_DOMAINS_URL", previous);
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+    }
+    [Fact]
+    public async Task CfDomainCatalogRejectsOversizedLocalFileAndFallsBackToBuiltInDomains()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"cf-domains-oversized-{Guid.NewGuid():N}.txt");
+        try
+        {
+            const string line = "oversized.example.com\n";
+            var repeats = (CfDomainCatalog.MaxPayloadBytes / Encoding.UTF8.GetByteCount(line)) + 16;
+            await File.WriteAllTextAsync(tempFile, string.Concat(Enumerable.Repeat(line, repeats)), Ct);
+            Assert.True(new FileInfo(tempFile).Length > CfDomainCatalog.MaxPayloadBytes);
+
+            using var catalog = new CfDomainCatalog(source: tempFile);
+            Assert.Equal(DcRoutes.FallbackCfDomains, await catalog.GetDomainsAsync(Ct));
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+    }
+    [Fact]
+    public async Task CfDomainCatalogDecodesFlowsealUpstreamDomainsAndLeavesCustomComDomainsPlaintext()
+    {
+        const string flowsealPayload = """
+            virkgj.com
+            vmmzovy.com
+            mkuosckvso.com
+            zaewayzmplad.com
+            twdmbzcm.com
+            awzwsldi.com
+            clngqrflngqin.com
+            tjacxbqtj.com
+            bxaxtxmrw.com
+            dmohrsgmohcrwb.com
+            vwbmtmoi.com
+            khgrre.com
+            ulihssf.com
+            tmhqsdqmfpmk.com
+            xwuwoqbm.com
+            orgcnunpj.com
+            zhkuldz.com
+            zypoljnslxa.com
+            efabnxaowuzs.com
+            zaftuzsftqdq.com
+            """;
+        Assert.Equal(DcRoutes.FallbackCfDomains, DcRoutes.ParseCfDomains(flowsealPayload, decodeFlowseal: true));
+
+        using var flowsealHandler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("virkgj.com\nvmmzovy.com\nmkuosckvso.com\nplain-direct.co.uk\n", Encoding.UTF8, "text/plain")
+        });
+        using var flowsealCatalog = new CfDomainCatalog(source: DcRoutes.DefaultCfDomainsUrl, httpHandler: flowsealHandler);
+        Assert.Equal(["pclead.co.uk", "offshor.co.uk", "cakeisalie.co.uk", "plain-direct.co.uk"], await flowsealCatalog.GetDomainsAsync(Ct));
+
+        using var tooFewHandler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("virkgj.com\nvmmzovy.com\n", Encoding.UTF8, "text/plain")
+        });
+        using var tooFewCatalog = new CfDomainCatalog(source: DcRoutes.DefaultCfDomainsUrl, httpHandler: tooFewHandler);
+        Assert.Equal(DcRoutes.FallbackCfDomains, await tooFewCatalog.GetDomainsAsync(Ct));
+
+        using var customHandler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("custom-proxy.com\n", Encoding.UTF8, "text/plain")
+        });
+        using var customCatalog = new CfDomainCatalog(source: "https://example.test/cfproxy-domains.txt", httpHandler: customHandler);
+        Assert.Equal(["custom-proxy.com"], await customCatalog.GetDomainsAsync(Ct));
+    }
+    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
     }
     private static TelegramProxyOptions CfOnly(TelegramProxyOptions options) =>
         options with { WorkerDomains = [], DcOverrides = [], CfProxy = true, DirectTcp = false };

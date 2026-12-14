@@ -13,7 +13,11 @@ public class UpdateServiceTests
         using var client = new HttpClient(new ReleaseHandler(request =>
         {
             requested.Add(request.RequestUri!.AbsoluteUri);
-            Assert.Contains("ZapretDesktop", request.Headers.UserAgent.ToString());
+            var userAgent = request.Headers.UserAgent.ToString();
+            Assert.Contains("ZapretDesktop/", userAgent);
+            Assert.Equal(GitHubUpdateService.DefaultUserAgent, userAgent);
+            Assert.DoesNotContain("ZapretDesktop/0.1", userAgent);
+            Assert.DoesNotContain("ZapretDesktop/0.2", userAgent);
             var desktop = request.RequestUri.AbsolutePath.Contains("fecset", StringComparison.Ordinal);
             var url = desktop
                 ? "https://github.com/fecset/zapret-desktop/releases/tag/v0.1.2"
@@ -53,6 +57,14 @@ public class UpdateServiceTests
         var updates = new GitHubUpdateService(new ZapretDistribution(Path.GetTempPath()), client);
 
         Assert.Equal(expected, (await updates.CheckDesktopAsync(local)).Available);
+    }
+
+    [Fact]
+    public void DefaultUserAgentUsesVersionedProductTokenAndNeverLegacyVersions()
+    {
+        Assert.StartsWith("ZapretDesktop/", GitHubUpdateService.DefaultUserAgent, StringComparison.Ordinal);
+        Assert.NotEqual("ZapretDesktop/0.1", GitHubUpdateService.DefaultUserAgent);
+        Assert.NotEqual("ZapretDesktop/0.2", GitHubUpdateService.DefaultUserAgent);
     }
 
     private sealed class OlderDistribution : Zapret.Core.IZapretDistribution

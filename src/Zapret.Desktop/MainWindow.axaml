@@ -1,0 +1,400 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Zapret.Desktop"
+        x:Class="Zapret.Desktop.MainWindow"
+        x:DataType="local:MainViewModel"
+        Title="Zapret Desktop"
+        Width="1440"
+        Height="900"
+        MinWidth="890"
+        WindowDecorations="None"
+        FontSize="13"
+        Background="{DynamicResource Engineering.canvas}"
+        Foreground="{DynamicResource Engineering.text}">
+  <Window.Styles>
+    <Style Selector="local|EngineeringSection">
+      <Setter Property="Background" Value="{DynamicResource Engineering.surface}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Engineering.border}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="NodeBrush" Value="{DynamicResource Engineering.node}" />
+    </Style>
+    <Style Selector="Button.engineering">
+      <Setter Property="Background" Value="{DynamicResource Engineering.surface}" />
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.text}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Engineering.control}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Height" Value="44" />
+      <Setter Property="MinHeight" Value="44" />
+      <Setter Property="Padding" Value="16,8" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.engineering.primary">
+      <Setter Property="Background" Value="{DynamicResource Engineering.primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.onPrimary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Engineering.control}" />
+    </Style>
+    <Style Selector="Button.engineering.danger">
+      <Setter Property="Background" Value="{DynamicResource Engineering.badBg}" />
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.bad}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Engineering.bad}" />
+    </Style>
+    <Style Selector="Button.engineering.nav">
+      <Setter Property="Height" Value="40" />
+      <Setter Property="MinHeight" Value="40" />
+      <Setter Property="Padding" Value="12,0" />
+      <Setter Property="CornerRadius" Value="3" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.secondary}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+    <Style Selector="Button.engineering.nav.active">
+      <Setter Property="Background" Value="{DynamicResource Engineering.active}" />
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.text}" />
+      <Setter Property="BorderThickness" Value="2,0,0,0" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Engineering.text}" />
+    </Style>
+    <Style Selector="Button.engineering.chrome">
+      <Setter Property="Width" Value="40" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.secondary}" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Button.engineering.link">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="15,8" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+    </Style>
+    <Style Selector="Button.engineering.inline-link">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="2" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Height" Value="NaN" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="FontWeight" Value="Normal" />
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.secondary}" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.engineering.icon">
+      <Setter Property="Width" Value="44" />
+      <Setter Property="MinWidth" Value="44" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="Button.engineering.quick">
+      <Setter Property="Padding" Value="16" />
+      <Setter Property="Height" Value="NaN" />
+      <Setter Property="MinHeight" Value="72" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="Background" Value="{DynamicResource Engineering.surface}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Engineering.border}" />
+    </Style>
+    <Style Selector="Button.engineering.dismiss">
+      <Setter Property="Width" Value="28" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="MinWidth" Value="28" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="MaxWidth" Value="28" />
+      <Setter Property="MaxHeight" Value="28" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Button.engineering.disclosure">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Height" Value="{Binding ConnectionDisclosureHeight}" />
+      <Setter Property="MinHeight" Value="36" />
+      <Setter Property="Width" Value="{Binding ConnectionDisclosureWidth}" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="TextBox.engineering">
+      <Setter Property="Height" Value="44" />
+      <Setter Property="Background" Value="{DynamicResource Engineering.surface}" />
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.text}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Engineering.control}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Padding" Value="15,0" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ComboBox.engineering">
+      <Setter Property="Height" Value="44" />
+      <Setter Property="Background" Value="{DynamicResource Engineering.surface}" />
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.text}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Engineering.control}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Padding" Value="15,0" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="CheckBox.engineering">
+      <Setter Property="Foreground" Value="{DynamicResource Engineering.text}" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+  </Window.Styles>
+
+  <Grid Name="RootGrid">
+    <Grid ColumnDefinitions="Auto,*">
+      <!-- Sidebar -->
+      <Grid Width="{Binding SidebarWidth}"
+            RowDefinitions="Auto,*,Auto"
+            Background="{DynamicResource Engineering.nav}">
+        <StackPanel Margin="12,23,12,0" Spacing="8">
+          <StackPanel Orientation="Horizontal" Spacing="12" Height="48" Margin="12,0,0,22">
+            <Border Name="BrandSymbol"
+                    Width="44" Height="44"
+                    CornerRadius="4.984375"
+                    Background="{DynamicResource Engineering.active}"
+                    VerticalAlignment="Center">
+              <Path Data="{x:Static local:BrandMark.Bolt}"
+                    Fill="{DynamicResource Engineering.text}"
+                    Width="24.0625" Height="30.9375"
+                    Stretch="Fill"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center" />
+            </Border>
+            <StackPanel Name="BrandWordmark" Spacing="1" VerticalAlignment="Center">
+              <TextBlock Text="Zapret" FontSize="19" FontWeight="Medium" Foreground="{DynamicResource Engineering.text}" />
+              <TextBlock Text="Desktop" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" />
+            </StackPanel>
+          </StackPanel>
+
+          <TextBlock Text="ОСНОВНОЕ" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" Margin="12,0,0,15" />
+
+          <Button Name="NavHome" Classes="engineering nav"
+                  AutomationProperties.AutomationId="Navigation:Главная"
+                  AutomationProperties.Name="Главная"
+                  Click="OnNavigateClick" Tag="Главная">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Data="{x:Static local:FluentIcons.Home}" Width="18" Height="18" VerticalAlignment="Center" />
+              <TextBlock Text="Главная" FontSize="13" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Button Name="NavStrategies" Classes="engineering nav"
+                  AutomationProperties.AutomationId="Navigation:Стратегии"
+                  AutomationProperties.Name="Стратегии"
+                  Click="OnNavigateClick" Tag="Стратегии">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Data="{x:Static local:FluentIcons.Apps}" Width="18" Height="18" VerticalAlignment="Center" />
+              <TextBlock Text="Стратегии" FontSize="13" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Button Name="NavLists" Classes="engineering nav"
+                  AutomationProperties.AutomationId="Navigation:Списки"
+                  AutomationProperties.Name="Списки"
+                  Click="OnNavigateClick" Tag="Списки">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Data="{x:Static local:FluentIcons.List}" Width="18" Height="18" VerticalAlignment="Center" />
+              <TextBlock Text="Списки" FontSize="13" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Button Name="NavTelegramProxy" Classes="engineering nav"
+                  AutomationProperties.AutomationId="Navigation:Telegram прокси"
+                  AutomationProperties.Name="Telegram прокси"
+                  Click="OnNavigateClick" Tag="Telegram прокси">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <local:TelegramMark Width="18" Height="18" VerticalAlignment="Center" />
+              <TextBlock Text="Telegram прокси" FontSize="13" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+
+          <TextBlock Text="СИСТЕМА" FontSize="12" Foreground="{DynamicResource Engineering.secondary}" Margin="12,20,0,12" />
+
+          <Button Name="NavDiagnostics" Classes="engineering nav"
+                  AutomationProperties.AutomationId="Navigation:Диагностика"
+                  AutomationProperties.Name="Диагностика"
+                  Click="OnNavigateClick" Tag="Диагностика">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Data="{x:Static local:FluentIcons.ShieldCheckmark}" Width="18" Height="18" VerticalAlignment="Center" />
+              <TextBlock Text="Диагностика" FontSize="13" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Button Name="NavLogs" Classes="engineering nav"
+                  AutomationProperties.AutomationId="Navigation:Логи"
+                  AutomationProperties.Name="Логи"
+                  Click="OnNavigateClick" Tag="Логи">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Data="{x:Static local:FluentIcons.DocumentText}" Width="18" Height="18" VerticalAlignment="Center" />
+              <TextBlock Text="Логи" FontSize="13" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Button Name="NavSettings" Classes="engineering nav"
+                  AutomationProperties.AutomationId="Navigation:Настройки"
+                  AutomationProperties.Name="Настройки"
+                  Click="OnNavigateClick" Tag="Настройки">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Data="{x:Static local:FluentIcons.Settings}" Width="18" Height="18" VerticalAlignment="Center" />
+              <TextBlock Text="Настройки" FontSize="13" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+
+        <StackPanel Name="SidebarFooter" Grid.Row="2" Margin="24,16,24,28" Spacing="12">
+          <Border Height="1" Background="{DynamicResource Engineering.border}" Margin="0,0,0,3" />
+          <Border Name="SidebarStatusPanel"
+                  AutomationProperties.AutomationId="SidebarStatus"
+                  Padding="10,4"
+                  local:Tone.Background="{Binding Engine.StatusBgTone}">
+            <Grid ColumnDefinitions="6,*" ColumnSpacing="8" VerticalAlignment="Center">
+              <Border Width="6" Height="6" CornerRadius="3"
+                      local:Tone.Background="{Binding Engine.StatusTone}"
+                      VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1"
+                         Text="{Binding Engine.SidebarStatusText}"
+                         local:Tone.Foreground="{Binding Engine.StatusTone}"
+                         FontSize="12" LineHeight="18"
+                         TextWrapping="Wrap"
+                         VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+          <Border Name="TelegramSidebarStatusPanel"
+                  AutomationProperties.AutomationId="TelegramSidebarStatus"
+                  IsVisible="{Binding HasTelegramProxy}"
+                  Padding="10,4" Margin="0,-8,0,0"
+                  Background="{DynamicResource Engineering.active}">
+            <Grid ColumnDefinitions="6,*" ColumnSpacing="8">
+              <Border Name="TelegramSidebarDot"
+                      Width="6" Height="6" CornerRadius="3"
+                      VerticalAlignment="Center" />
+              <TextBlock Name="TelegramSidebarText"
+                         Grid.Column="1"
+                         Text=""
+                         FontSize="12" LineHeight="18"
+                         TextWrapping="NoWrap"
+                         TextTrimming="CharacterEllipsis" />
+            </Grid>
+          </Border>
+          <StackPanel>
+            <TextBlock Text="{Binding DesktopVersion, StringFormat='Desktop {0}'}"
+                       Foreground="{DynamicResource Engineering.secondary}"
+                       FontSize="12" LineHeight="18" />
+            <TextBlock Text="{Binding UpstreamVersion, StringFormat='zapret {0}'}"
+                       Foreground="{DynamicResource Engineering.secondary}"
+                       FontSize="12" LineHeight="18" />
+          </StackPanel>
+          <TextBlock Name="SidebarAuthors"
+                     Text="fecset · bol-van&#x0a;Flowseal"
+                     Foreground="{DynamicResource Engineering.muted}"
+                     FontSize="12" LineHeight="18"
+                     Margin="0,6,0,0" />
+        </StackPanel>
+      </Grid>
+
+      <!-- Main content column -->
+      <Grid Grid.Column="1" RowDefinitions="32,*,Auto">
+        <!-- TitleBar -->
+        <Grid Grid.Row="0" Height="32"
+              ColumnDefinitions="*,Auto"
+              Background="{DynamicResource Engineering.canvas}"
+              AutomationProperties.AutomationId="WindowTitleBar"
+              PointerPressed="OnTitleBarPointerPressed">
+          <Border Grid.ColumnSpan="2"
+                  Height="1"
+                  Background="{DynamicResource Engineering.border}"
+                  VerticalAlignment="Bottom"
+                  IsHitTestVisible="False" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,0,12,0">
+            <Button Classes="engineering chrome"
+                    AutomationProperties.Name="Свернуть"
+                    AutomationProperties.AutomationId="WindowCommand:Minimize"
+                    ToolTip.Tip="Свернуть"
+                    Click="OnMinimizeClick">
+              <local:WindowCaptionIcon Glyph="Minimize"
+                                       Foreground="{DynamicResource Engineering.secondary}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+            </Button>
+            <Button Name="MaximizeButton"
+                    Classes="engineering chrome"
+                    AutomationProperties.Name="Развернуть или восстановить"
+                    AutomationProperties.AutomationId="WindowCommand:Maximize"
+                    ToolTip.Tip="Развернуть или восстановить"
+                    Click="OnMaximizeClick">
+              <local:WindowCaptionIcon Glyph="Maximize"
+                                       Foreground="{DynamicResource Engineering.secondary}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+            </Button>
+            <Button Classes="engineering chrome"
+                    AutomationProperties.Name="Закрыть"
+                    AutomationProperties.AutomationId="WindowCommand:Close"
+                    ToolTip.Tip="Закрыть"
+                    Click="OnCloseClick">
+              <local:WindowCaptionIcon Glyph="Close"
+                                       Foreground="{DynamicResource Engineering.secondary}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+            </Button>
+          </StackPanel>
+        </Grid>
+
+        <!-- Scrollable page host + Fill page host -->
+        <Grid Grid.Row="1">
+          <ScrollViewer Name="PageScroll"
+                        AutomationProperties.AutomationId="PageScroll"
+                        Padding="{Binding PagePadding}"
+                        IsVisible="{Binding !IsFillPage}"
+                        VerticalScrollBarVisibility="Auto">
+            <StackPanel Name="PageHost" />
+          </ScrollViewer>
+          <Border Name="FillHost"
+                  Padding="{Binding PagePadding}"
+                  IsVisible="{Binding IsFillPage}" />
+        </Grid>
+
+        <!-- Contextual feedback bar -->
+        <Grid Name="FeedbackPanel"
+              Grid.Row="2"
+              ColumnDefinitions="*,Auto"
+              Margin="32,8,32,18"
+              IsVisible="False">
+          <TextBlock Name="FeedbackText"
+                     Text="{Binding Message}"
+                     TextWrapping="Wrap"
+                     FontSize="13"
+                     VerticalAlignment="Center"
+                     Margin="0,0,12,0"
+                     Foreground="{DynamicResource Engineering.secondary}" />
+          <Button Grid.Column="1"
+                  Classes="engineering dismiss"
+                  AutomationProperties.Name="Скрыть сообщение"
+                  ToolTip.Tip="Скрыть сообщение"
+                  Click="OnDismissFeedbackClick">
+            <Path Data="{x:Static local:FluentIcons.CloseCross}"
+                  Width="12" Height="12"
+                  Stroke="{DynamicResource Engineering.secondary}"
+                  StrokeThickness="1.5"
+                  StrokeLineCap="Round"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Center" />
+          </Button>
+        </Grid>
+      </Grid>
+    </Grid>
+  </Grid>
+</Window>
